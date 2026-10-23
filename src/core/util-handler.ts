@@ -1,5 +1,6 @@
 import inquirer from "inquirer";
 import { runSshServersMenu } from "./ssh-servers-handler";
+import { runSshPortForwardMenu } from "./ssh-port-forward-handler";
 import { runUploadMenu } from "./upload-handler";
 import { runNewVersionMenu } from "./new-version";
 import { runPortsMenu } from "./ports-handler";
@@ -35,6 +36,7 @@ async function runMainMenu() {
     bullets([
       "Updates checks new releases and can apply them in place.",
       "SSH opens saved server connections and maintenance actions.",
+      "SSH port forwarding opens local tunnels through a server.",
       "GitHub tools handle auth, PR creation, and merges.",
       "Ports shows occupied sockets and allows terminating related processes.",
       "Unlock finds processes holding a file or folder and terminates them.",
@@ -55,6 +57,10 @@ async function runMainMenu() {
           {
             name: "Connect to server via SSH  ·  open saved hosts",
             value: "ssh",
+          },
+          {
+            name: "SSH port forward  ·  temporary tunnels and saved profiles",
+            value: "ssh-port-forward",
           },
           {
             name: "Create and merge GitHub pull request  ·  repo branch flow",
@@ -103,6 +109,11 @@ async function runMainMenu() {
 
     if (action === "ssh") {
       await runSshServersMenu();
+      continue;
+    }
+
+    if (action === "ssh-port-forward") {
+      await runSshPortForwardMenu();
       continue;
     }
 

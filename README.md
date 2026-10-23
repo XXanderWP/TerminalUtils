@@ -88,6 +88,8 @@ Run the disk usage analyzer with `disk-usage` (or `disk-usage.ps1` on Windows), 
 
 Server migration is available from the main menu or with `migrate`. Configure the source and destination, add source paths, test the SSH-agent-forwarded connection, then start the transfer. Destination authentication must be possible using a key loaded in the local `ssh-agent` and present in the destination user's `authorized_keys`. Optional Docker Compose handling stops source containers before transfer and starts them on the destination after a successful copy.
 
+SSH port forwarding is available from the main menu or with `ssh-port-forward`. Start a temporary tunnel for one-off use, or save a named profile to reuse it from the forward catalog. For example, map local port `8088` to `127.0.0.1:8088` as seen from the SSH server; stop an active tunnel with `Ctrl+C`.
+
 ## Automatic installer (one-liners)
 
 These commands fetch the installer attached to the latest GitHub release. Each release installer downloads the package attached to that same release.

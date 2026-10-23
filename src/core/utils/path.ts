@@ -8,6 +8,7 @@ export const DetectApp = () => {
     const isUnlock = args.includes("unlock");
     const isMigrate = args.includes("migrate");
     const isDiskUsage = args.includes("disk-usage");
+    const isSshPortForward = args.includes("ssh-port-forward");
 
 
     if (isGit) {
@@ -40,6 +41,10 @@ export const DetectApp = () => {
 
     if (isDiskUsage) {
         return "disk-usage";
+    }
+
+    if (isSshPortForward) {
+        return "ssh-port-forward";
     }
 
     return 'util';
