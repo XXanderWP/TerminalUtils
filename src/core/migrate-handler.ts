@@ -20,6 +20,7 @@ type ServerProfile = {
 
 type FolderEntry = {
   path: string;
+  destinationPath?: string;
   docker: boolean;
 };
 
@@ -51,7 +52,11 @@ function loadConfig(): MigrateConfig {
       source: value.source,
       destination: value.destination,
       folders: Array.isArray(value.folders)
-        ? value.folders.filter((entry: any) => typeof entry.path === "string")
+        ? value.folders.filter((entry: any) => typeof entry.path === "string").map((entry: any) => ({
+          path: entry.path,
+          destinationPath: typeof entry.destinationPath === "string" ? entry.destinationPath : undefined,
+          docker: entry.docker === true,
+        }))
         : [],
       mirror: value.mirror === true,
     };
@@ -112,6 +117,34 @@ function runRemote(server: ServerProfile, command: string, agentForwarding = fal
 
 function remoteCommand(args: string[]) {
   return args.map(shellQuote).join(" ");
+}
+
+function validateRemoteFolderPath(value: string) {
+  const folderPath = value.trim();
+  if (!folderPath.startsWith("/") && folderPath !== "~" && !folderPath.startsWith("~/")) {
+    return "Use an absolute POSIX path or a path starting with ~, such as ~/apps/example.";
+  }
+  if (folderPath.replace(/\/+$/, "") === "") {
+    return "The filesystem root cannot be transferred as a folder.";
+  }
+  return true;
+}
+
+function normalizeRemoteFolderPath(value: string) {
+  return value.trim().replace(/\/+$/, "") || "/";
+}
+
+async function resolveRemotePath(server: ServerProfile, folderPath: string) {
+  if (folderPath !== "~" && !folderPath.startsWith("~/")) {
+    return folderPath;
+  }
+
+  const home = await runRemote(server, 'printf "%s" "$HOME"');
+  if (home.code !== 0 || !home.stdout.trim()) {
+    throw new Error(`Could not determine the home directory for ${sshTarget(server)}.`);
+  }
+  const suffix = folderPath === "~" ? "" : folderPath.slice(2);
+  return path.posix.join(home.stdout.trim(), suffix);
 }
 
 function validateHost(value: string) {
@@ -204,25 +237,35 @@ async function addFolder(config: MigrateConfig) {
     {
       type: "input",
       name: "folderPath",
-      message: "Absolute folder path on the source server:",
-      validate: (value: string) => {
-        if (!value.trim().startsWith("/")) {
-          return "Use an absolute POSIX path, such as /srv/app.";
-        }
-        if (value.trim().replace(/\/+$/, "") === "") {
-          return "The filesystem root cannot be transferred as a folder.";
-        }
-        return true;
-      },
+      message: "Folder path on the source server:",
+      validate: validateRemoteFolderPath,
     },
   ]);
-  const normalizedPath = folderPath.trim().replace(/\/+$/, "");
+  const normalizedInputPath = normalizeRemoteFolderPath(folderPath);
+  let normalizedPath: string;
+  try {
+    normalizedPath = await resolveRemotePath(source, normalizedInputPath);
+  } catch (pathError: any) {
+    error(pathError.message);
+    return;
+  }
   const exists = await runRemote(source, `test -d ${shellQuote(normalizedPath)}`);
   if (exists.code !== 0) {
     error(`Directory not found or source is unreachable: ${normalizedPath}`);
     if (exists.stderr.trim()) info(exists.stderr.trim().split(/\r?\n/).slice(-3).join("\n"));
     return;
   }
+
+  const { destinationPath } = await inquirer.prompt([
+    {
+      type: "input",
+      name: "destinationPath",
+      message: "Target folder path on the destination server:",
+      default: normalizedPath,
+      validate: validateRemoteFolderPath,
+    },
+  ]);
+  const normalizedDestinationPath = normalizeRemoteFolderPath(destinationPath);
 
   const composeFile = await remoteComposeFile(source, normalizedPath);
   let docker = false;
@@ -238,9 +281,9 @@ async function addFolder(config: MigrateConfig) {
     docker = answer.docker;
   }
 
-  config.folders.push({ path: normalizedPath, docker });
+  config.folders.push({ path: normalizedPath, destinationPath: normalizedDestinationPath, docker });
   saveConfig(config);
-  success(`Added ${normalizedPath}.`);
+  success(`Added ${normalizedPath} → ${normalizedDestinationPath}.`);
 }
 
 async function removeFolder(config: MigrateConfig) {
@@ -274,7 +317,7 @@ async function toggleFolderDocker(config: MigrateConfig) {
       name: "selected",
       message: "Toggle Docker Compose handling:",
       choices: config.folders.map((folder, index) => ({
-        name: `${folder.path}  ·  Docker ${folder.docker ? "on" : "off"}`,
+        name: `${folder.path} → ${folder.destinationPath || folder.path}  ·  Docker ${folder.docker ? "on" : "off"}`,
         value: index,
       })),
     },
@@ -330,8 +373,7 @@ function renderProgress(percent: number, detail: string) {
   process.stdout.write(`\r[${bar}] ${String(bounded).padStart(3)}%  ${detail.slice(0, 36).padEnd(36)}`);
 }
 
-async function runRsync(source: ServerProfile, destination: ServerProfile, folder: FolderEntry, mirror: boolean) {
-  const normalizedPath = folder.path.replace(/\/+$/, "") || "/";
+async function runRsync(source: ServerProfile, destination: ServerProfile, sourcePath: string, destinationPath: string, mirror: boolean) {
   const remoteShell = [
     "ssh",
     "-p", String(destination.port),
@@ -341,7 +383,7 @@ async function runRsync(source: ServerProfile, destination: ServerProfile, folde
   ].join(" ");
   const args = ["rsync", "-az", "--info=progress2", "--human-readable", "--protect-args", "-e", remoteShell];
   if (mirror) args.push("--delete");
-  args.push("--", `${normalizedPath}/`, `${sshTarget(destination)}:${normalizedPath}/`);
+  args.push("--", `${sourcePath}/`, `${sshTarget(destination)}:${destinationPath}/`);
   const command = remoteCommand(args);
 
   return new Promise<number>((resolve, reject) => {
@@ -435,7 +477,15 @@ async function transfer(config: MigrateConfig) {
 
   let failed: string[] = [];
   for (const [index, folder] of config.folders.entries()) {
-    console.log(`\n[${index + 1}/${config.folders.length}] ${folder.path}`);
+    let destinationPath: string;
+    try {
+      destinationPath = await resolveRemotePath(servers.destination, folder.destinationPath || folder.path);
+    } catch (pathError: any) {
+      error(`Could not resolve destination for ${folder.path}: ${pathError.message}`);
+      failed.push(folder.path);
+      continue;
+    }
+    console.log(`\n[${index + 1}/${config.folders.length}] ${folder.path} → ${destinationPath}`);
     let composeFile = "";
 
     if (folder.docker) {
@@ -455,7 +505,7 @@ async function transfer(config: MigrateConfig) {
       info("Source containers stopped.");
     }
 
-    const parentDir = path.posix.dirname(folder.path);
+    const parentDir = path.posix.dirname(destinationPath);
     const destinationDir = await runRemote(servers.destination, `mkdir -p -- ${shellQuote(parentDir)}`);
     if (destinationDir.code !== 0) {
       error(`Could not prepare destination for ${folder.path}.`);
@@ -468,7 +518,7 @@ async function transfer(config: MigrateConfig) {
     }
 
     try {
-      const result = await runRsync(servers.source, servers.destination, folder, config.mirror);
+      const result = await runRsync(servers.source, servers.destination, folder.path, destinationPath, config.mirror);
       if (result !== 0) {
         error(`rsync failed for ${folder.path} (exit ${result}).`);
         failed.push(folder.path);
@@ -490,7 +540,7 @@ async function transfer(config: MigrateConfig) {
     }
 
     if (folder.docker && composeFile) {
-      const started = await composeAction(servers.destination, folder.path, composeFile, "up -d");
+      const started = await composeAction(servers.destination, destinationPath, composeFile, "up -d");
       if (started.code !== 0) {
         error(`Files transferred, but destination containers failed to start for ${folder.path}.`);
         if (started.stderr.trim()) info(started.stderr.trim().split(/\r?\n/).slice(-4).join("\n"));
