@@ -3,8 +3,10 @@ import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import inquirer from "inquirer";
+import chalk from "chalk";
 import { backgroundCheck, notifyIfUpdateAvailable } from "./update-check";
-import { header, info, warn, error, success, panel, kv, section, bullets, step } from "./utils/tui";
+import { header, info, warn, error, success, panel, kv, section, bullets, step, spin, menuItem, menuSeparator, badge } from "./utils/tui";
+import { t } from "./utils/i18n";
 import { DetectApp } from "./utils/path";
 import { getSecret, setSecret } from "./utils/secrets";
 
@@ -24,7 +26,7 @@ function ensureServersFile() {
   ].join("\n");
 
   fs.writeFileSync(serversFile, content, "utf8");
-  info(`Created template ${serversFile}`);
+  info(t("ssh.createdTemplate", serversFile));
 }
 
 function loadServers() {
@@ -87,20 +89,20 @@ function probeSsh(addr: string) {
 function removeKnownHost(host: string) {
   const byKeygen = spawnSync("ssh-keygen", ["-R", host], { stdio: "ignore" });
   if (byKeygen.status === 0) {
-    success(`Removed known_hosts entry for ${host} via ssh-keygen.`);
+    success(t("ssh.removedKnownHostKeygen", host));
     return;
   }
 
   const knownHosts = path.join(os.homedir(), ".ssh", "known_hosts");
   if (!fs.existsSync(knownHosts)) {
-    warn(`No known_hosts file at ${knownHosts}.`);
+    warn(t("ssh.noKnownHosts", knownHosts));
     return;
   }
 
   const lines = fs.readFileSync(knownHosts, "utf8").split(/\r?\n/);
   const filtered = lines.filter((line) => !line.includes(host));
   fs.writeFileSync(knownHosts, `${filtered.join("\n")}\n`, "utf8");
-  success(`Removed lines containing ${host} from ${knownHosts}.`);
+  success(t("ssh.removedKnownHostLines", host, knownHosts));
 }
 
 function runSsh(server: SSHServer) {
@@ -117,7 +119,7 @@ function runSsh(server: SSHServer) {
       return;
     }
 
-    warn("Password is set but sshpass/plink was not found; falling back to regular ssh.");
+    warn(t("ssh.noPasswordHelper"));
   }
 
   spawnSync("ssh", [server.addr], { stdio: "inherit" });
@@ -129,19 +131,19 @@ async function clearKnownHosts() {
     {
       type: "confirm",
       name: "proceed",
-      message: "Clear entire ~/.ssh/known_hosts file?",
+      message: t("ssh.clearKnownHostsConfirm"),
       default: false,
     },
   ]);
 
   if (!proceed) {
-    info("Operation canceled.");
+    info(t("common.canceled"));
     return;
   }
 
   fs.mkdirSync(path.dirname(knownHosts), { recursive: true });
   fs.writeFileSync(knownHosts, "", "utf8");
-  success(`Cleared ${knownHosts}.`);
+  success(t("ssh.clearedKnownHosts", knownHosts));
 }
 
 async function addServer() {
@@ -149,25 +151,25 @@ async function addServer() {
     {
       type: "input",
       name: "name",
-      message: "Display name:",
-      validate: (value) => (value.trim().length > 0 ? true : "Display name is required."),
+      message: t("ssh.displayName"),
+      validate: (value) => (value.trim().length > 0 ? true : t("ssh.displayNameRequired")),
     },
     {
       type: "input",
       name: "host",
-      message: "Host or IP:",
-      validate: (value) => (value.trim().length > 0 ? true : "Host is required."),
+      message: t("ssh.host"),
+      validate: (value) => (value.trim().length > 0 ? true : t("ssh.hostRequired")),
     },
     {
       type: "input",
       name: "user",
-      message: "User:",
-      validate: (value) => (value.trim().length > 0 ? true : "User is required."),
+      message: t("ssh.user"),
+      validate: (value) => (value.trim().length > 0 ? true : t("ssh.userRequired")),
     },
     {
       type: "password",
       name: "password",
-      message: "Password (optional, leave empty for key auth):",
+      message: t("ssh.passwordPrompt"),
       mask: "*",
     },
   ]);
@@ -178,45 +180,47 @@ async function addServer() {
     password: answers.password.trim() || null,
   });
 
-  success("Server added.");
+  success(t("ssh.added"));
 }
 
 async function runSshServersMenu() {
   await backgroundCheck(scriptDir);
   notifyIfUpdateAvailable(scriptDir);
-  header("TerminalUtils", "SSH connection manager");
+  await header("TerminalUtils", t("ssh.subtitle"));
 
   while (true) {
     const servers = loadServers();
-    panel("Saved servers", [
-      kv("Available", String(servers.length)),
-      kv("Config file", serversFile),
-      servers.length === 0 ? "Add a host to start using quick SSH launches." : "Stored hosts can be launched with one selection.",
+    panel(t("ssh.savedServers"), [
+      kv(t("ssh.available"), String(servers.length)),
+      kv(t("common.configFile"), serversFile),
+      servers.length === 0 ? t("ssh.emptyHint") : t("ssh.readyHint"),
     ]);
-    section("SSH Actions", "Connect, add host entries, or maintain known_hosts");
+    section(t("ssh.actionsTitle"), t("ssh.actionsDescription"));
     if (servers.length > 0) {
       bullets([
-        "Saved passwords are stored in the operating system credential store.",
-        "Host key mismatches can be fixed directly from the flow.",
+        t("ssh.tipKeyring"),
+        t("ssh.tipHostKey"),
       ]);
     }
 
-    const choices = servers.map((server, index) => ({
-      name: `${server.name}  ·  ${server.addr}`,
+    const choices: any[] = servers.map((server, index) => ({
+      name: menuItem(server.password ? "🔐" : "🖥 ", server.name, server.addr),
       value: `server:${index}`,
     }));
 
     choices.push(
-      { name: "Add server  ·  save a new host entry", value: "add" },
-      { name: "Clear SSH known_hosts  ·  reset host fingerprints", value: "clear" },
-      { name: "Back", value: "back" }
+      menuSeparator(),
+      { name: menuItem("➕", t("ssh.add"), t("ssh.addHint")), value: "add" },
+      { name: menuItem("🧹", t("ssh.clear"), t("ssh.clearHint")), value: "clear" },
+      { name: menuItem("↩ ", t("common.back")), value: "back" }
     );
 
     const { selected } = await inquirer.prompt([
       {
         type: "list",
         name: "selected",
-        message: "Select a server action:",
+        message: t("ssh.prompt"),
+        loop: false,
         choices,
       },
     ]);
@@ -238,17 +242,17 @@ async function runSshServersMenu() {
     const index = Number.parseInt(selected.replace("server:", ""), 10);
     const server = servers[index];
     if (!server) {
-      error("Invalid server selection.");
+      error(t("ssh.invalidSelection"));
       continue;
     }
 
-    panel("Connection target", [
-      kv("Name", server.name),
-      kv("Address", server.addr),
-      kv("Auth", server.password ? "password or helper" : "ssh keys / interactive"),
+    panel(t("ssh.target"), [
+      kv(t("common.name"), chalk.bold(server.name)),
+      kv(t("ssh.address"), server.addr),
+      kv(t("ssh.auth"), server.password ? badge(t("ssh.authPassword"), "#f4b860") : badge(t("ssh.authKeys"), "#6dd3ce")),
     ]);
-    step("Connect", server.addr);
-    const probe = probeSsh(server.addr);
+    step(t("ssh.connect"), server.addr);
+    const probe = await spin(t("ssh.probing", server.addr), () => probeSsh(server.addr));
     if (probe.ok) {
       runSsh(server);
       continue;
@@ -260,16 +264,16 @@ async function runSshServersMenu() {
       stderr.includes("HOST KEY VERIFICATION FAILED")
     ) {
       const host = extractHost(server.addr);
-      warn(`Host key mismatch detected for ${host}.`);
-      panel("Host verification", [
-        "The saved fingerprint differs from the remote host.",
-        "You can remove the old key and retry safely if the host change is expected.",
+      warn(t("ssh.hostMismatch", host));
+      panel(t("ssh.hostVerification"), [
+        t("ssh.hostVerificationLine1"),
+        t("ssh.hostVerificationLine2"),
       ], { borderColor: "yellow" });
       const { fixHost } = await inquirer.prompt([
         {
           type: "confirm",
           name: "fixHost",
-          message: `Remove known_hosts entry for ${host} and retry?`,
+          message: t("ssh.fixHostConfirm", host),
           default: false,
         },
       ]);
@@ -281,7 +285,7 @@ async function runSshServersMenu() {
       continue;
     }
 
-    error(probe.stderr || "Failed to connect via ssh.");
+    error(probe.stderr || t("ssh.connectFailed"));
   }
 }
 

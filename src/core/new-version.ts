@@ -2,7 +2,9 @@ import fs from "node:fs";
 import { spawnSync } from "node:child_process";
 import inquirer from "inquirer";
 import { backgroundCheck, notifyIfUpdateAvailable } from "./update-check";
-import { header, info, warn, success, error, panel, kv, section, bullets, step } from "./utils/tui";
+import chalk from "chalk";
+import { header, info, success, error, panel, kv, section, bullets, step, menuItem, menuSeparator } from "./utils/tui";
+import { t } from "./utils/i18n";
 import { DetectApp } from "./utils/path";
 
 const scriptDir = __dirname;
@@ -23,7 +25,7 @@ function runCommand(command: string, args: string[], options: { capture?: boolea
   });
 
   if ((result.error as any)?.code === "ENOENT") {
-    throw new Error(`${command} not found in PATH.`);
+    throw new Error(t("common.notInPath", command));
   }
 
   if (result.status !== 0) {
@@ -36,19 +38,19 @@ function runCommand(command: string, args: string[], options: { capture?: boolea
 
 function ensureGitReady() {
   if (!commandExists("git")) {
-    throw new Error("git not found in PATH.");
+    throw new Error(t("common.notInPath", "git"));
   }
 
   const status = runCommand("git", ["status", "--porcelain"], { capture: true }).trim();
   if (status.length > 0) {
-    throw new Error("Git working tree has uncommitted changes.");
+    throw new Error(t("version.dirtyTree"));
   }
 }
 
 function bumpSemver(version: string, bumpType: "patch" | "minor" | "major") {
   const match = version.match(/^(\d+)\.(\d+)\.(\d+)$/);
   if (!match) {
-    throw new Error(`Invalid semantic version: ${version}`);
+    throw new Error(t("version.invalidSemver", version));
   }
 
   const major = Number.parseInt(match[1], 10);
@@ -74,7 +76,7 @@ function gitCommitAndTag(version: string, filesToAdd: string[]) {
   runCommand("git", ["add", ...filesToAdd]);
   runCommand("git", ["commit", "-m", `v${version}`]);
   runCommand("git", ["tag", `v${version}`]);
-  success(`Created commit and tag for v${version}.`);
+  success(t("version.tagged", version));
 }
 
 function updatePyprojectVersion(newVersion: string) {
@@ -94,7 +96,7 @@ function updatePyprojectVersion(newVersion: string) {
   }
 
   if (updated === content) {
-    throw new Error("Failed to update version in pyproject.toml.");
+    throw new Error(t("version.updateFailed", "pyproject.toml"));
   }
 
   fs.writeFileSync(pyprojectPath, updated, "utf8");
@@ -112,15 +114,15 @@ function readPyprojectVersion() {
     return poetryMatch[1];
   }
 
-  throw new Error("Could not find version in pyproject.toml.");
+  throw new Error(t("version.notFound", "pyproject.toml"));
 }
 
 function runPythonProjectBump(bumpType: "patch" | "minor" | "major") {
   ensureGitReady();
   const current = readPyprojectVersion();
   const next = bumpSemver(current, bumpType);
-  info(`Current version: ${current}`);
-  info(`New version: ${next}`);
+  info(t("version.current", current));
+  info(t("version.next", next));
 
   updatePyprojectVersion(next);
   gitCommitAndTag(next, ["pyproject.toml"]);
@@ -130,8 +132,8 @@ function runVersionFileBump(bumpType: "patch" | "minor" | "major") {
   ensureGitReady();
   const current = fs.readFileSync("VERSION", "utf8").trim();
   const next = bumpSemver(current, bumpType);
-  info(`Current version: ${current}`);
-  info(`New version: ${next}`);
+  info(t("version.current", current));
+  info(t("version.next", next));
 
   fs.writeFileSync("VERSION", `${next}\n`, "utf8");
   gitCommitAndTag(next, ["VERSION"]);
@@ -145,18 +147,18 @@ function runCargoVersionBump(bumpType: "patch" | "minor" | "major") {
   const content = fs.readFileSync("Cargo.toml", "utf8");
   const current = content.match(cargoVersionRe)?.[2];
   if (!current) {
-    throw new Error("Could not find version in Cargo.toml.");
+    throw new Error(t("version.notFound", "Cargo.toml"));
   }
   const next = bumpSemver(current, bumpType);
-  info(`Current version: ${current}`);
-  info(`New version: ${next}`);
+  info(t("version.current", current));
+  info(t("version.next", next));
 
   fs.writeFileSync("Cargo.toml", content.replace(cargoVersionRe, `$1${next}$3`), "utf8");
 
   const files = ["Cargo.toml"];
   if (fs.existsSync("Cargo.lock")) {
     if (!commandExists("cargo")) {
-      throw new Error("cargo not found in PATH (needed to update Cargo.lock).");
+      throw new Error(t("version.cargoMissing"));
     }
     runCommand("cargo", ["update", "--workspace"]);
     files.push("Cargo.lock");
@@ -166,7 +168,7 @@ function runCargoVersionBump(bumpType: "patch" | "minor" | "major") {
 
 function runNpmVersionBump(bumpType: "patch" | "minor" | "major") {
   if (!commandExists("npm")) {
-    throw new Error("npm not found in PATH.");
+    throw new Error(t("common.notInPath", "npm"));
   }
 
   runCommand("npm", ["version", bumpType]);
@@ -175,11 +177,11 @@ function runNpmVersionBump(bumpType: "patch" | "minor" | "major") {
 async function runNewVersionMenu() {
   await backgroundCheck(scriptDir);
   notifyIfUpdateAvailable(scriptDir);
-  header("TerminalUtils", "Version bump utility");
-  panel("Release flow", [
-    "Choose the project manifest to update.",
-    "A clean git tree is required for pyproject.toml, Cargo.toml and VERSION flows.",
-    "Version bumps create commit and tag where applicable.",
+  await header("TerminalUtils", t("version.subtitle"));
+  panel(t("version.flow"), [
+    t("version.flow1"),
+    t("version.flow2"),
+    t("version.flow3"),
   ]);
 
   const hasPackageJson = fs.existsSync("package.json");
@@ -188,31 +190,32 @@ async function runNewVersionMenu() {
   const hasVersionFile = fs.existsSync("VERSION");
 
   if (!hasPackageJson && !hasPyproject && !hasCargo && !hasVersionFile) {
-    throw new Error("No package.json, pyproject.toml, Cargo.toml, or VERSION file found.");
+    throw new Error(t("version.noManifests"));
   }
 
-  section("Detected manifests", "Only available release targets are shown");
-  bullets([
-    `package.json: ${hasPackageJson ? "available" : "missing"}`,
-    `pyproject.toml: ${hasPyproject ? "available" : "missing"}`,
-    `Cargo.toml: ${hasCargo ? "available" : "missing"}`,
-    `VERSION: ${hasVersionFile ? "available" : "missing"}`,
-  ]);
+  section(t("version.detected"), t("version.detectedDescription"));
+  const status = (present: boolean) => present ? chalk.green(`✔ ${t("version.available")}`) : chalk.dim(`· ${t("version.missing")}`);
+  console.log([
+    kv("package.json", status(hasPackageJson)),
+    kv("pyproject.toml", status(hasPyproject)),
+    kv("Cargo.toml", status(hasCargo)),
+    kv("VERSION", status(hasVersionFile)),
+  ].map((line) => `  ${line}`).join("\n"));
 
   const projectChoices = [];
   if (hasPackageJson) {
-    projectChoices.push({ name: "Node.js (package.json)", value: "npm" });
+    projectChoices.push({ name: menuItem("🟩", "Node.js", "package.json"), value: "npm" });
   }
   if (hasPyproject) {
-    projectChoices.push({ name: "Python (pyproject.toml)", value: "python" });
+    projectChoices.push({ name: menuItem("🐍", "Python", "pyproject.toml"), value: "python" });
   }
   if (hasCargo) {
-    projectChoices.push({ name: "Rust (Cargo.toml)", value: "cargo" });
+    projectChoices.push({ name: menuItem("🦀", "Rust", "Cargo.toml"), value: "cargo" });
   }
   if (hasVersionFile) {
-    projectChoices.push({ name: "Plain VERSION file", value: "version_file" });
+    projectChoices.push({ name: menuItem("📄", t("version.plainFile"), "VERSION"), value: "version_file" });
   }
-  projectChoices.push({ name: "Exit", value: "exit" });
+  projectChoices.push({ name: menuItem("↩ ", t("common.exit")), value: "exit" });
 
   let projectType = projectChoices[0].value;
   if (projectChoices.length > 2) {
@@ -220,7 +223,7 @@ async function runNewVersionMenu() {
       {
         type: "list",
         name: "projectType",
-        message: "Select project type:",
+        message: t("version.selectProject"),
         choices: projectChoices,
       },
     ]);
@@ -228,7 +231,7 @@ async function runNewVersionMenu() {
   }
 
   if (projectType === "exit") {
-    info("Exiting.");
+    info(t("common.exiting"));
     return;
   }
 
@@ -236,46 +239,47 @@ async function runNewVersionMenu() {
     {
       type: "list",
       name: "bumpType",
-      message: "Select version bump type:",
+      message: t("version.selectBump"),
       choices: [
-        { name: "Patch (0.0.X)", value: "patch" },
-        { name: "Minor (0.X.0)", value: "minor" },
-        { name: "Major (X.0.0)", value: "major" },
-        { name: "Exit", value: "exit" },
+        { name: menuItem("🩹", "Patch", `0.0.X  ·  ${t("version.patchHint")}`), value: "patch" },
+        { name: menuItem("✨", "Minor", `0.X.0  ·  ${t("version.minorHint")}`), value: "minor" },
+        { name: menuItem("💥", "Major", `X.0.0  ·  ${t("version.majorHint")}`), value: "major" },
+        menuSeparator(),
+        { name: menuItem("↩ ", t("common.exit")), value: "exit" },
       ],
     },
   ]);
 
   if (bumpAnswer.bumpType === "exit") {
-    info("Exiting.");
+    info(t("common.exiting"));
     return;
   }
 
-  panel("Selected change", [
-    kv("Project", projectType),
-    kv("Bump", bumpAnswer.bumpType),
+  panel(t("version.selectedChange"), [
+    kv(t("version.project"), projectType),
+    kv(t("version.bump"), bumpAnswer.bumpType),
   ]);
 
   if (projectType === "npm") {
-    step("Run npm version", bumpAnswer.bumpType);
+    step(t("version.stepNpm"), bumpAnswer.bumpType);
     runNpmVersionBump(bumpAnswer.bumpType);
-    success("npm version completed.");
+    success(t("version.npmDone"));
     return;
   }
 
   if (projectType === "python") {
-    step("Update pyproject.toml", bumpAnswer.bumpType);
+    step(t("version.stepUpdate", "pyproject.toml"), bumpAnswer.bumpType);
     runPythonProjectBump(bumpAnswer.bumpType);
     return;
   }
 
   if (projectType === "cargo") {
-    step("Update Cargo.toml", bumpAnswer.bumpType);
+    step(t("version.stepUpdate", "Cargo.toml"), bumpAnswer.bumpType);
     runCargoVersionBump(bumpAnswer.bumpType);
     return;
   }
 
-  step("Update VERSION file", bumpAnswer.bumpType);
+  step(t("version.stepUpdate", "VERSION"), bumpAnswer.bumpType);
   runVersionFileBump(bumpAnswer.bumpType);
 }
 

@@ -84,6 +84,8 @@ util.ps1          # PowerShell
 
 The launcher scripts forward command-line arguments to the Node.js menu and try to use the `NODE` environment variable when set.
 
+The interface is available in English, Ukrainian and Russian. The language follows the system locale (`LC_ALL`, `LC_MESSAGES`, `LANG`, `LANGUAGE`, then the OS default) and falls back to English. To force one, run e.g. `LANG=uk_UA.UTF-8 util`. Translations live in `src/core/i18n/`.
+
 Run the disk usage analyzer with `disk-usage` (or `disk-usage.ps1` on Windows), or choose **Disk usage** from the main menu. Select a directory to scan; on Linux, the scan can skip other mounted filesystems. Navigate with the arrow keys and Enter, use Backspace or Left Arrow to go to the parent, `r` to rescan the current directory, `d` to delete the selected entry after confirmation, and `q` to exit. Directory totals update immediately after deletion.
 
 Server migration is available from the main menu or with `migrate`. Configure the source and destination, add source paths, test the SSH-agent-forwarded connection, then start the transfer. Destination authentication must be possible using a key loaded in the local `ssh-agent` and present in the destination user's `authorized_keys`. Optional Docker Compose handling stops source containers before transfer and starts them on the destination after a successful copy.

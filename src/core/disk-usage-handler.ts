@@ -5,7 +5,8 @@ import inquirer from "inquirer";
 import chalk from "chalk";
 import { backgroundCheck, notifyIfUpdateAvailable } from "./update-check";
 import { DetectApp } from "./utils/path";
-import { error, header, info, success, warn } from "./utils/tui";
+import { createSpinner, error, gradient, header, info, success, warn } from "./utils/tui";
+import { t } from "./utils/i18n";
 
 const scriptDir = __dirname;
 
@@ -67,9 +68,6 @@ async function scanDirectory(
 
   if (!stats.isDirectory()) {
     progress.scanned += 1;
-    if (progress.scanned % 2000 === 0) {
-      process.stdout.write(`\rScanning ${progress.scanned.toLocaleString()} entries...`);
-    }
     return entry;
   }
 
@@ -141,46 +139,83 @@ function truncate(value: string, width: number) {
   return width > 1 ? `${value.slice(0, width - 1)}…` : value.slice(0, width);
 }
 
+function shareColor(share: number) {
+  if (share >= 0.5) return chalk.hex("#f7768e");
+  if (share >= 0.2) return chalk.hex("#f4b860");
+  return chalk.hex("#6dd3ce");
+}
+
 function drawDiskBrowser(current: DiskEntry, selectedIndex: number, statusMessage: string) {
   const terminalRows = process.stdout.rows || 24;
   const terminalColumns = process.stdout.columns || 80;
-  const pageSize = Math.max(1, terminalRows - 8);
+  const pageSize = Math.max(1, terminalRows - 9);
   const start = Math.max(0, Math.min(selectedIndex - pageSize + 1, current.children.length - pageSize));
   const visibleEntries = current.children.slice(start, start + pageSize);
   const barWidth = Math.max(5, Math.min(16, terminalColumns - 58));
   const nameWidth = Math.max(8, terminalColumns - barWidth - 34);
   const parentSize = Math.max(1, current.size);
+  const rule = chalk.hex("#5f7a8a")("─".repeat(Math.max(10, terminalColumns - 1)));
 
   process.stdout.write("\x1b[2J\x1b[H");
-  process.stdout.write(`${chalk.bold.cyan("Disk usage")}  ${chalk.dim(current.path)}\n`);
-  process.stdout.write(`${formatSize(current.size)} total  |  ${current.children.length} entries\n\n`);
+  process.stdout.write(`${chalk.bold(gradient(`💾 ${t("disk.title")}`))}  ${chalk.dim(truncate(current.path, Math.max(10, terminalColumns - 20)))}\n`);
+  process.stdout.write(`${chalk.bold(formatSize(current.size))} ${chalk.dim(t("disk.total"))}  ${chalk.dim("│")}  ${chalk.dim(t("disk.scannedCount", current.children.length))}${current.children.length > pageSize ? chalk.dim(`  │  ${selectedIndex + 1}/${current.children.length}`) : ""}\n`);
+  process.stdout.write(`${rule}\n`);
 
   if (visibleEntries.length === 0) {
-    process.stdout.write(chalk.dim("  (empty directory)\n"));
+    process.stdout.write(chalk.dim(`  ${t("disk.empty")}\n`));
   }
 
   visibleEntries.forEach((entry, offset) => {
     const index = start + offset;
-    const marker = entry.kind === "directory" ? "[D]" : "[F]";
-    const name = truncate(entry.name, nameWidth);
+    const selected = index === selectedIndex;
+    const marker = entry.kind === "directory" ? "📁" : "📄";
+    const name = truncate(entry.name, nameWidth).padEnd(nameWidth);
     const relativeSize = entry.size / parentSize;
     const filledBars = Math.round(relativeSize * barWidth);
-    const bar = chalk.green("█".repeat(filledBars)) + chalk.dim("░".repeat(barWidth - filledBars));
-    const percentage = `${(relativeSize * 100).toFixed(1)}%`;
-    const row = `${marker} ${name.padEnd(nameWidth)} ${bar} ${percentage.padStart(6)} ${formatSize(entry.size).padStart(9)}`;
-    process.stdout.write(index === selectedIndex ? chalk.black.bgCyan(` ${row} `) + "\n" : ` ${row}\n`);
+    const percentage = `${(relativeSize * 100).toFixed(1)}%`.padStart(6);
+    const size = formatSize(entry.size).padStart(9);
+    if (selected) {
+      // Plain text inside the highlight so inner colour resets don't break the background.
+      const row = `${marker} ${name} ${"█".repeat(filledBars)}${"░".repeat(barWidth - filledBars)} ${percentage} ${size}`;
+      process.stdout.write(`${chalk.black.bgHex("#6dd3ce")(` ${row} `)}\n`);
+      return;
+    }
+    const color = shareColor(relativeSize);
+    const bar = color("█".repeat(filledBars)) + chalk.hex("#3b4652")("░".repeat(barWidth - filledBars));
+    const label = entry.kind === "directory" ? chalk.bold(name) : name;
+    process.stdout.write(` ${marker} ${label} ${bar} ${color(percentage)} ${chalk.dim(size)}\n`);
   });
 
-  process.stdout.write("\n↑/↓ select  Enter open  Backspace/← parent  r rescan  d delete  q quit\n");
+  const key = (keys: string, label: string) => `${chalk.black.bgHex("#9fb3c8")(` ${keys} `)} ${chalk.dim(label)}`;
+  process.stdout.write(`${rule}\n`);
+  process.stdout.write([
+    key("↑↓", t("disk.keySelect")),
+    key("Enter", t("disk.keyOpen")),
+    key("←", t("disk.keyParent")),
+    key("r", t("disk.keyRescan")),
+    key("d", t("disk.keyDelete")),
+    key("q", t("disk.keyQuit")),
+  ].join("  ") + "\n");
   if (statusMessage) {
     process.stdout.write(`${statusMessage}\n`);
   }
 }
 
+function scanWithSpinner<T>(text: string, progress: { scanned: number }, task: Promise<T>) {
+  const spinner = createSpinner(text);
+  const timer = setInterval(() => {
+    spinner.text = `${text}  ${chalk.dim(t("disk.scannedCount", progress.scanned.toLocaleString()))}`;
+  }, 100);
+  return task.finally(() => {
+    clearInterval(timer);
+    spinner.stop();
+  });
+}
+
 async function rescan(entry: DiskEntry, rootPath: string, ignoredMountPoints: Set<string>) {
   const parent = entry.parent;
   const progress = { scanned: 0 };
-  const updated = await scanDirectory(entry.path, entry.name, parent, ignoredMountPoints, rootPath, progress);
+  const updated = await scanWithSpinner(t("disk.rescanning"), progress, scanDirectory(entry.path, entry.name, parent, ignoredMountPoints, rootPath, progress));
   if (parent) {
     const difference = updated.size - entry.size;
     parent.size += difference;
@@ -198,7 +233,7 @@ async function deleteEntry(entry: DiskEntry) {
     {
       type: "confirm",
       name: "confirmed",
-      message: `Permanently delete ${entry.path} (${formatSize(entry.size)})?`,
+      message: t("disk.deleteConfirm", entry.path, formatSize(entry.size)),
       default: false,
     },
   ]);
@@ -225,7 +260,7 @@ async function runDiskBrowser(root: DiskEntry, ignoredMountPoints: Set<string>) 
   let busy = false;
 
   if (!process.stdin.isTTY || !process.stdin.setRawMode) {
-    throw new Error("Disk browser requires an interactive terminal.");
+    throw new Error(t("disk.needsTty"));
   }
 
   readline.emitKeypressEvents(process.stdin);
@@ -277,13 +312,13 @@ async function runDiskBrowser(root: DiskEntry, ignoredMountPoints: Set<string>) 
         busy = true;
         process.stdin.setRawMode(false);
         process.stdin.pause();
-        process.stdout.write("\x1b[2J\x1b[HRescanning current directory...\n");
+        process.stdout.write("\x1b[2J\x1b[H");
         try {
           current = await rescan(current, root.path, ignoredMountPoints);
           selectedIndex = Math.min(selectedIndex, Math.max(0, current.children.length - 1));
-          statusMessage = "Current directory rescanned.";
+          statusMessage = chalk.green(`✔ ${t("disk.rescanned")}`);
         } catch (rescanError: any) {
-          statusMessage = `Rescan failed: ${rescanError.message}`;
+          statusMessage = chalk.red(`✖ ${t("disk.rescanFailed", rescanError.message)}`);
         }
         process.stdin.setRawMode(true);
         process.stdin.resume();
@@ -297,13 +332,13 @@ async function runDiskBrowser(root: DiskEntry, ignoredMountPoints: Set<string>) 
           try {
             const removed = await deleteEntry(selected);
             if (removed) {
-              success(`Deleted ${selected.name}; sizes updated.`);
+              success(t("disk.deleted", selected.name));
               selectedIndex = Math.min(selectedIndex, Math.max(0, current.children.length - 1));
             } else {
-              info("Deletion canceled.");
+              info(t("disk.deleteCanceled"));
             }
           } catch (deleteError: any) {
-            warn(`Could not delete entry: ${deleteError.message}`);
+            warn(t("disk.deleteFailed", deleteError.message));
           }
           process.stdin.setRawMode(true);
           process.stdin.resume();
@@ -322,19 +357,19 @@ async function runDiskBrowser(root: DiskEntry, ignoredMountPoints: Set<string>) 
 async function runDiskUsage() {
   await backgroundCheck(scriptDir);
   notifyIfUpdateAvailable(scriptDir);
-  header("TerminalUtils", "Disk usage analyzer");
+  await header("TerminalUtils", t("disk.subtitle"));
 
   const { rootPath: requestedPath } = await inquirer.prompt([
     {
       type: "input",
       name: "rootPath",
-      message: "Directory to scan:",
+      message: t("disk.scanPrompt"),
       default: process.cwd(),
       validate: async (value: string) => {
         try {
-          return (await fs.promises.stat(path.resolve(value))).isDirectory() || "Select a directory.";
+          return (await fs.promises.stat(path.resolve(value))).isDirectory() || t("disk.notDirectory");
         } catch {
-          return "Directory does not exist or cannot be accessed.";
+          return t("disk.dirMissing");
         }
       },
     },
@@ -346,7 +381,7 @@ async function runDiskUsage() {
       {
         type: "confirm",
         name: "ignoreMounts",
-        message: "Ignore other mounted filesystems under this directory?",
+        message: t("disk.ignoreMounts"),
         default: true,
       },
     ]);
@@ -360,15 +395,14 @@ async function runDiskUsage() {
       : []
   );
   const progress = { scanned: 0 };
-  process.stdout.write("Scanning directory tree...\n");
-  const root = await scanDirectory(rootPath, path.basename(rootPath) || rootPath, null, ignoredMountPoints, rootPath, progress);
-  process.stdout.write(`\rScanned ${progress.scanned.toLocaleString()} entries.\n`);
+  const root = await scanWithSpinner(t("disk.scanning"), progress, scanDirectory(rootPath, path.basename(rootPath) || rootPath, null, ignoredMountPoints, rootPath, progress));
+  success(t("disk.scanned", progress.scanned.toLocaleString()));
   await runDiskBrowser(root, ignoredMountPoints);
 }
 
 if (DetectApp() === "disk-usage") {
   runDiskUsage().catch((runError: any) => {
-    error(runError.message || "Disk usage scan failed.");
+    error(runError.message || t("disk.scanFailed"));
     process.exit(1);
   });
 }

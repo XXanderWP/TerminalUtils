@@ -5,7 +5,9 @@ import { spawn } from "node:child_process";
 import inquirer from "inquirer";
 import { backgroundCheck, notifyIfUpdateAvailable } from "./update-check";
 import { DetectApp } from "./utils/path";
-import { bullets, error, header, info, kv, panel, section, success, warn } from "./utils/tui";
+import chalk from "chalk";
+import { badge, bullets, createSpinner, error, header, info, kv, menuItem, menuSeparator, panel, progressBar, section, spin, success, warn } from "./utils/tui";
+import { t } from "./utils/i18n";
 
 const scriptDir = __dirname;
 const configDir = path.join(os.homedir(), ".config", "terminalutils");
@@ -61,7 +63,7 @@ function loadConfig(): MigrateConfig {
       mirror: value.mirror === true,
     };
   } catch {
-    warn(`Could not read ${configFile}; starting with empty migration settings.`);
+    warn(t("migrate.readFailed", configFile));
     return emptyConfig();
   }
 }
@@ -122,10 +124,10 @@ function remoteCommand(args: string[]) {
 function validateRemoteFolderPath(value: string) {
   const folderPath = value.trim();
   if (!folderPath.startsWith("/") && folderPath !== "~" && !folderPath.startsWith("~/")) {
-    return "Use an absolute POSIX path or a path starting with ~, such as ~/apps/example.";
+    return t("migrate.pathAbsolute");
   }
   if (folderPath.replace(/\/+$/, "") === "") {
-    return "The filesystem root cannot be transferred as a folder.";
+    return t("migrate.pathRoot");
   }
   return true;
 }
@@ -141,54 +143,58 @@ async function resolveRemotePath(server: ServerProfile, folderPath: string) {
 
   const home = await runRemote(server, 'printf "%s" "$HOME"');
   if (home.code !== 0 || !home.stdout.trim()) {
-    throw new Error(`Could not determine the home directory for ${sshTarget(server)}.`);
+    throw new Error(t("migrate.noHome", sshTarget(server)));
   }
   const suffix = folderPath === "~" ? "" : folderPath.slice(2);
   return path.posix.join(home.stdout.trim(), suffix);
 }
 
+function onOff(value: boolean) {
+  return value ? chalk.green(t("common.on")) : chalk.dim(t("common.off"));
+}
+
 function validateHost(value: string) {
-  return /^[A-Za-z0-9][A-Za-z0-9.:_%\-]*$/.test(value.trim()) || "Enter a valid hostname or IP address.";
+  return /^[A-Za-z0-9][A-Za-z0-9.:_%\-]*$/.test(value.trim()) || t("validate.host");
 }
 
 function validateUser(value: string) {
-  return /^[A-Za-z_][A-Za-z0-9_.-]*$/.test(value.trim()) || "Use a valid SSH username.";
+  return /^[A-Za-z_][A-Za-z0-9_.-]*$/.test(value.trim()) || t("validate.user");
 }
 
 function validatePort(value: string) {
   const port = Number(value);
-  return Number.isInteger(port) && port > 0 && port < 65536 || "Port must be between 1 and 65535.";
+  return Number.isInteger(port) && port > 0 && port < 65536 || t("validate.port");
 }
 
 async function configureServer(config: MigrateConfig, role: "source" | "destination") {
   const current = config[role];
-  const label = role === "source" ? "source" : "destination";
+  const label = role === "source" ? t("migrate.source") : t("migrate.destination");
   const answers = await inquirer.prompt([
     {
       type: "input",
       name: "host",
-      message: `${label} host or IP:`,
+      message: t("migrate.hostPrompt", label),
       default: current?.host || "",
       validate: validateHost,
     },
     {
       type: "input",
       name: "user",
-      message: "SSH user:",
+      message: t("common.sshUser"),
       default: current?.user || "",
       validate: validateUser,
     },
     {
       type: "input",
       name: "port",
-      message: "SSH port:",
+      message: t("common.sshPort"),
       default: String(current?.port || 22),
       validate: validatePort,
     },
     {
       type: "input",
       name: "key",
-      message: "Private key path for this direct connection (optional):",
+      message: t("migrate.keyPrompt"),
       default: current?.key || "",
     },
   ]);
@@ -200,19 +206,19 @@ async function configureServer(config: MigrateConfig, role: "source" | "destinat
     key: answers.key.trim() || undefined,
   };
   saveConfig(config);
-  success(`${label[0].toUpperCase()}${label.slice(1)} profile saved.`);
+  success(t("migrate.profileSaved", label));
 }
 
 function requireSource(config: MigrateConfig) {
   if (config.source) {
     return config.source;
   }
-  throw new Error("Configure the source server first.");
+  throw new Error(t("migrate.needSource"));
 }
 
 function requireBothServers(config: MigrateConfig) {
   if (!config.source || !config.destination) {
-    throw new Error("Configure both source and destination servers first.");
+    throw new Error(t("migrate.needBoth"));
   }
   return { source: config.source, destination: config.destination };
 }
@@ -237,7 +243,7 @@ async function addFolder(config: MigrateConfig) {
     {
       type: "input",
       name: "folderPath",
-      message: "Folder path on the source server:",
+      message: t("migrate.folderPrompt"),
       validate: validateRemoteFolderPath,
     },
   ]);
@@ -249,9 +255,9 @@ async function addFolder(config: MigrateConfig) {
     error(pathError.message);
     return;
   }
-  const exists = await runRemote(source, `test -d ${shellQuote(normalizedPath)}`);
+  const exists = await spin(t("migrate.checkingFolder"), () => runRemote(source, `test -d ${shellQuote(normalizedPath)}`));
   if (exists.code !== 0) {
-    error(`Directory not found or source is unreachable: ${normalizedPath}`);
+    error(t("migrate.folderMissing", normalizedPath));
     if (exists.stderr.trim()) info(exists.stderr.trim().split(/\r?\n/).slice(-3).join("\n"));
     return;
   }
@@ -260,21 +266,21 @@ async function addFolder(config: MigrateConfig) {
     {
       type: "input",
       name: "destinationPath",
-      message: "Target folder path on the destination server:",
+      message: t("migrate.targetPrompt"),
       default: normalizedPath,
       validate: validateRemoteFolderPath,
     },
   ]);
   const normalizedDestinationPath = normalizeRemoteFolderPath(destinationPath);
 
-  const composeFile = await remoteComposeFile(source, normalizedPath);
+  const composeFile = await spin(t("migrate.detectingCompose"), () => remoteComposeFile(source, normalizedPath));
   let docker = false;
   if (composeFile) {
     const answer = await inquirer.prompt([
       {
         type: "confirm",
         name: "docker",
-        message: `Found ${composeFile}. Stop it on source and start it on destination after transfer?`,
+        message: t("migrate.composeConfirm", composeFile),
         default: true,
       },
     ]);
@@ -283,12 +289,12 @@ async function addFolder(config: MigrateConfig) {
 
   config.folders.push({ path: normalizedPath, destinationPath: normalizedDestinationPath, docker });
   saveConfig(config);
-  success(`Added ${normalizedPath} → ${normalizedDestinationPath}.`);
+  success(t("migrate.folderAdded", normalizedPath, normalizedDestinationPath));
 }
 
 async function removeFolder(config: MigrateConfig) {
   if (config.folders.length === 0) {
-    info("No folders are configured.");
+    info(t("migrate.noFolders"));
     return;
   }
 
@@ -296,18 +302,18 @@ async function removeFolder(config: MigrateConfig) {
     {
       type: "list",
       name: "selected",
-      message: "Select a folder to remove:",
-      choices: config.folders.map((folder, index) => ({ name: folder.path, value: index })),
+      message: t("migrate.selectRemove"),
+      choices: config.folders.map((folder, index) => ({ name: menuItem("📁", folder.path), value: index })),
     },
   ]);
   const [removed] = config.folders.splice(selected, 1);
   saveConfig(config);
-  success(`Removed ${removed.path}.`);
+  success(t("migrate.folderRemoved", removed.path));
 }
 
 async function toggleFolderDocker(config: MigrateConfig) {
   if (config.folders.length === 0) {
-    info("No folders are configured.");
+    info(t("migrate.noFolders"));
     return;
   }
 
@@ -315,16 +321,16 @@ async function toggleFolderDocker(config: MigrateConfig) {
     {
       type: "list",
       name: "selected",
-      message: "Toggle Docker Compose handling:",
+      message: t("migrate.toggleDockerPrompt"),
       choices: config.folders.map((folder, index) => ({
-        name: `${folder.path} → ${folder.destinationPath || folder.path}  ·  Docker ${folder.docker ? "on" : "off"}`,
+        name: menuItem("🐳", `${folder.path} → ${folder.destinationPath || folder.path}`, `Docker ${onOff(folder.docker)}`),
         value: index,
       })),
     },
   ]);
   config.folders[selected].docker = !config.folders[selected].docker;
   saveConfig(config);
-  success(`Docker handling ${config.folders[selected].docker ? "enabled" : "disabled"} for ${config.folders[selected].path}.`);
+  success(t(config.folders[selected].docker ? "migrate.dockerEnabled" : "migrate.dockerDisabled", config.folders[selected].path));
 }
 
 async function testConnections(config: MigrateConfig) {
@@ -336,41 +342,39 @@ async function testConnections(config: MigrateConfig) {
     return;
   }
 
-  section("Connection checks");
+  section(t("migrate.checksTitle"));
   const checks: Array<{ label: string; run: () => Promise<RemoteResult> }> = [
-    { label: "This machine → source", run: () => runRemote(servers.source, "printf ok") },
-    { label: "This machine → destination", run: () => runRemote(servers.destination, "printf ok") },
+    { label: t("migrate.checkLocalSource"), run: () => runRemote(servers.source, "printf ok") },
+    { label: t("migrate.checkLocalDestination"), run: () => runRemote(servers.destination, "printf ok") },
     {
-      label: "Source → destination through forwarded agent",
+      label: t("migrate.checkAgent"),
       run: () => {
         const args = ["ssh", "-p", String(servers.destination.port), "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", "-o", "StrictHostKeyChecking=accept-new", sshTarget(servers.destination), "printf", "ok"];
         return runRemote(servers.source, remoteCommand(args), true);
       },
     },
-    { label: "rsync available on source", run: () => runRemote(servers.source, "command -v rsync >/dev/null") },
-    { label: "rsync available on destination", run: () => runRemote(servers.destination, "command -v rsync >/dev/null") },
+    { label: t("migrate.checkRsyncSource"), run: () => runRemote(servers.source, "command -v rsync >/dev/null") },
+    { label: t("migrate.checkRsyncDestination"), run: () => runRemote(servers.destination, "command -v rsync >/dev/null") },
   ];
 
   for (const check of checks) {
+    const spinner = createSpinner(check.label);
     try {
       const result = await check.run();
       if (result.code === 0) {
-        success(check.label);
+        spinner.succeed(check.label);
       } else {
-        error(`${check.label}: ${result.stderr.trim().split(/\r?\n/).slice(-1)[0] || `exit code ${result.code}`}`);
+        spinner.fail(chalk.red(`${check.label}: ${result.stderr.trim().split(/\r?\n/).slice(-1)[0] || t("migrate.exitCode", result.code)}`));
       }
     } catch (checkError: any) {
-      error(`${check.label}: ${checkError.message}`);
+      spinner.fail(chalk.red(`${check.label}: ${checkError.message}`));
     }
   }
 }
 
 function renderProgress(percent: number, detail: string) {
   const bounded = Math.max(0, Math.min(percent, 100));
-  const width = 28;
-  const filled = Math.round((bounded / 100) * width);
-  const bar = `${"#".repeat(filled)}${"-".repeat(width - filled)}`;
-  process.stdout.write(`\r[${bar}] ${String(bounded).padStart(3)}%  ${detail.slice(0, 36).padEnd(36)}`);
+  process.stdout.write(`\r${progressBar(bounded)} ${chalk.bold(`${String(bounded).padStart(3)}%`)}  ${chalk.dim(detail.slice(0, 36).padEnd(36))}`);
 }
 
 async function runRsync(source: ServerProfile, destination: ServerProfile, sourcePath: string, destinationPath: string, mirror: boolean) {
@@ -394,7 +398,7 @@ async function runRsync(source: ServerProfile, destination: ServerProfile, sourc
     ], { stdio: ["ignore", "pipe", "pipe"] });
     let pending = "";
     let stderr = "";
-    let lastDetail = "starting rsync";
+    let lastDetail = t("migrate.rsyncStarting");
     let latestPercent = 0;
 
     const consume = (chunk: string) => {
@@ -423,7 +427,7 @@ async function runRsync(source: ServerProfile, destination: ServerProfile, sourc
         info(stderr.trim().split(/\r?\n/).slice(-6).join("\n"));
       }
       if ((code ?? 1) === 0) {
-        renderProgress(100, lastDetail || "complete");
+        renderProgress(100, lastDetail || t("migrate.complete"));
         process.stdout.write("\n");
       }
       resolve(code ?? 1);
@@ -445,19 +449,19 @@ async function transfer(config: MigrateConfig) {
     return;
   }
   if (config.folders.length === 0) {
-    info("Add at least one folder before starting a transfer.");
+    info(t("migrate.addFolderFirst"));
     return;
   }
 
-  panel("Transfer plan", [
-    kv("From", `${sshTarget(servers.source)}:${servers.source.port}`),
-    kv("To", `${sshTarget(servers.destination)}:${servers.destination.port}`),
-    kv("Folders", String(config.folders.length)),
-    kv("Mirror", config.mirror ? "on (destination-only files will be deleted)" : "off"),
-  ]);
+  panel(`🚚 ${t("migrate.plan")}`, [
+    kv(t("migrate.from"), `${sshTarget(servers.source)}:${servers.source.port}`),
+    kv(t("migrate.to"), `${sshTarget(servers.destination)}:${servers.destination.port}`),
+    kv(t("migrate.folders"), String(config.folders.length)),
+    kv(t("migrate.mirror"), config.mirror ? chalk.red(t("migrate.mirrorOnDetail")) : onOff(false)),
+  ], { borderColor: config.mirror ? "red" : "cyan" });
   bullets([
-    "Files travel directly from source to destination; they are not stored locally.",
-    "The source server must be able to authenticate to destination through your forwarded ssh-agent.",
+    t("migrate.planNote1"),
+    t("migrate.planNote2"),
   ]);
 
   const { proceed } = await inquirer.prompt([
@@ -465,13 +469,13 @@ async function transfer(config: MigrateConfig) {
       type: "confirm",
       name: "proceed",
       message: config.mirror
-        ? "Start transfer? Mirror mode can permanently delete files on destination."
-        : "Start transfer now?",
+        ? t("migrate.startMirrorConfirm")
+        : t("migrate.startConfirm"),
       default: false,
     },
   ]);
   if (!proceed) {
-    info("Transfer canceled.");
+    info(t("migrate.transferCanceled"));
     return;
   }
 
@@ -481,38 +485,38 @@ async function transfer(config: MigrateConfig) {
     try {
       destinationPath = await resolveRemotePath(servers.destination, folder.destinationPath || folder.path);
     } catch (pathError: any) {
-      error(`Could not resolve destination for ${folder.path}: ${pathError.message}`);
+      error(t("migrate.resolveFailed", folder.path, pathError.message));
       failed.push(folder.path);
       continue;
     }
-    console.log(`\n[${index + 1}/${config.folders.length}] ${folder.path} → ${destinationPath}`);
+    console.log(`\n${badge(`${index + 1}/${config.folders.length}`, "#7aa2f7")} ${chalk.bold(folder.path)} ${chalk.dim("→")} ${destinationPath}`);
     let composeFile = "";
 
     if (folder.docker) {
       composeFile = await remoteComposeFile(servers.source, folder.path);
       if (!composeFile) {
-        error(`No Docker Compose file found in ${folder.path}; skipping this folder.`);
+        error(t("migrate.noCompose", folder.path));
         failed.push(folder.path);
         continue;
       }
-      const stopped = await composeAction(servers.source, folder.path, composeFile, "stop");
+      const stopped = await spin(t("migrate.stoppingSource"), () => composeAction(servers.source, folder.path, composeFile, "stop"));
       if (stopped.code !== 0) {
-        error(`Could not stop source containers for ${folder.path}.`);
+        error(t("migrate.stopFailed", folder.path));
         if (stopped.stderr.trim()) info(stopped.stderr.trim().split(/\r?\n/).slice(-4).join("\n"));
         failed.push(folder.path);
         continue;
       }
-      info("Source containers stopped.");
+      info(t("migrate.sourceStopped"));
     }
 
     const parentDir = path.posix.dirname(destinationPath);
     const destinationDir = await runRemote(servers.destination, `mkdir -p -- ${shellQuote(parentDir)}`);
     if (destinationDir.code !== 0) {
-      error(`Could not prepare destination for ${folder.path}.`);
+      error(t("migrate.prepareFailed", folder.path));
       failed.push(folder.path);
       if (folder.docker && composeFile) {
         const resumed = await composeAction(servers.source, folder.path, composeFile, "up -d");
-        if (resumed.code !== 0) error(`Could not restart source containers for ${folder.path}.`);
+        if (resumed.code !== 0) error(t("migrate.restartFailed", folder.path));
       }
       continue;
     }
@@ -520,75 +524,81 @@ async function transfer(config: MigrateConfig) {
     try {
       const result = await runRsync(servers.source, servers.destination, folder.path, destinationPath, config.mirror);
       if (result !== 0) {
-        error(`rsync failed for ${folder.path} (exit ${result}).`);
+        error(t("migrate.rsyncFailed", folder.path, result));
         failed.push(folder.path);
         if (folder.docker && composeFile) {
           const resumed = await composeAction(servers.source, folder.path, composeFile, "up -d");
-          if (resumed.code !== 0) error(`Could not restart source containers for ${folder.path}.`);
+          if (resumed.code !== 0) error(t("migrate.restartFailed", folder.path));
         }
         continue;
       }
-      success(`Transferred ${folder.path}.`);
+      success(t("migrate.transferred", folder.path));
     } catch (transferError: any) {
-      error(`Transfer failed for ${folder.path}: ${transferError.message}`);
+      error(t("migrate.transferFailed", folder.path, transferError.message));
       failed.push(folder.path);
       if (folder.docker && composeFile) {
         const resumed = await composeAction(servers.source, folder.path, composeFile, "up -d");
-        if (resumed.code !== 0) error(`Could not restart source containers for ${folder.path}.`);
+        if (resumed.code !== 0) error(t("migrate.restartFailed", folder.path));
       }
       continue;
     }
 
     if (folder.docker && composeFile) {
-      const started = await composeAction(servers.destination, destinationPath, composeFile, "up -d");
+      const started = await spin(t("migrate.startingDestination"), () => composeAction(servers.destination, destinationPath, composeFile, "up -d"));
       if (started.code !== 0) {
-        error(`Files transferred, but destination containers failed to start for ${folder.path}.`);
+        error(t("migrate.destinationStartFailed", folder.path));
         if (started.stderr.trim()) info(started.stderr.trim().split(/\r?\n/).slice(-4).join("\n"));
         failed.push(folder.path);
       } else {
-        success("Destination containers started.");
+        success(t("migrate.destinationStarted"));
       }
     }
   }
 
   if (failed.length === 0) {
-    success(`All ${config.folders.length} folder(s) transferred.`);
+    success(t("migrate.allTransferred", config.folders.length));
   } else {
-    warn(`Transfer completed with ${failed.length} failed folder(s): ${failed.join(", ")}`);
+    warn(t("migrate.someFailed", failed.length, failed.join(", ")));
   }
 }
 
 async function runMigrateMenu() {
   await backgroundCheck(scriptDir);
   notifyIfUpdateAvailable(scriptDir);
-  header("TerminalUtils", "Server-to-server migration");
+  await header("TerminalUtils", t("migrate.subtitle"));
 
   while (true) {
     const config = loadConfig();
-    panel("Migration setup", [
-      kv("Source", config.source ? `${sshTarget(config.source)}:${config.source.port}` : "not configured"),
-      kv("Destination", config.destination ? `${sshTarget(config.destination)}:${config.destination.port}` : "not configured"),
-      kv("Folders", String(config.folders.length)),
-      kv("Mirror", config.mirror ? "on" : "off"),
-      kv("Settings", configFile),
+    const notConfigured = chalk.dim(t("migrate.notConfigured"));
+    panel(t("migrate.setup"), [
+      kv(t("migrate.sourceLabel"), config.source ? `${sshTarget(config.source)}:${config.source.port}` : notConfigured),
+      kv(t("migrate.destinationLabel"), config.destination ? `${sshTarget(config.destination)}:${config.destination.port}` : notConfigured),
+      kv(t("migrate.folders"), String(config.folders.length)),
+      kv(t("migrate.mirror"), onOff(config.mirror)),
+      kv(t("common.settings"), chalk.dim(configFile)),
     ]);
-    section("Migration actions", "Configure endpoints, test access, then transfer");
+    section(t("migrate.actions"), t("migrate.actionsDescription"));
 
     const { action } = await inquirer.prompt([
       {
         type: "list",
         name: "action",
-        message: "Choose an action:",
+        message: t("common.chooseAction"),
+        pageSize: 14,
+        loop: false,
         choices: [
-          { name: `Configure source server: ${config.source ? `${sshTarget(config.source)}:${config.source.port}` : "not configured"}`, value: "source" },
-          { name: `Configure destination server: ${config.destination ? `${sshTarget(config.destination)}:${config.destination.port}` : "not configured"}`, value: "destination" },
-          { name: `Add folder from source (${config.folders.length} configured)`, value: "add-folder" },
-          { name: `Remove folder (${config.folders.length} configured)`, value: "remove-folder" },
-          { name: `Toggle Docker handling (${config.folders.filter((folder) => folder.docker).length}/${config.folders.length} enabled)`, value: "docker" },
-          { name: `Toggle mirror mode (--delete): ${config.mirror ? "on" : "off"}`, value: "mirror" },
-          { name: `Test connections and rsync: ${config.source && config.destination ? `${sshTarget(config.source)} → ${sshTarget(config.destination)}` : "servers not configured"}`, value: "test" },
-          { name: `Start transfer (${config.folders.length} folder(s))`, value: "transfer" },
-          { name: "Back", value: "back" },
+          menuSeparator(t("migrate.groupServers")),
+          { name: menuItem("📤", t("migrate.configureSource"), config.source ? `${sshTarget(config.source)}:${config.source.port}` : t("migrate.notConfigured")), value: "source" },
+          { name: menuItem("📥", t("migrate.configureDestination"), config.destination ? `${sshTarget(config.destination)}:${config.destination.port}` : t("migrate.notConfigured")), value: "destination" },
+          menuSeparator(t("migrate.groupFolders")),
+          { name: menuItem("➕", t("migrate.addFolder"), t("migrate.configuredCount", config.folders.length)), value: "add-folder" },
+          { name: menuItem("🗑 ", t("migrate.removeFolder"), t("migrate.configuredCount", config.folders.length)), value: "remove-folder" },
+          { name: menuItem("🐳", t("migrate.toggleDocker"), `${config.folders.filter((folder) => folder.docker).length}/${config.folders.length}`), value: "docker" },
+          { name: menuItem("🪞", t("migrate.toggleMirror"), `--delete: ${config.mirror ? t("common.on") : t("common.off")}`), value: "mirror" },
+          menuSeparator(t("migrate.groupRun")),
+          { name: menuItem("🩺", t("migrate.test"), config.source && config.destination ? `${sshTarget(config.source)} → ${sshTarget(config.destination)}` : t("migrate.serversNotConfigured")), value: "test" },
+          { name: menuItem("🚀", t("migrate.start"), t("migrate.foldersCount", config.folders.length)), value: "transfer" },
+          { name: menuItem("↩ ", t("common.back")), value: "back" },
         ],
       },
     ]);
@@ -605,8 +615,8 @@ async function runMigrateMenu() {
     } else if (action === "mirror") {
       config.mirror = !config.mirror;
       saveConfig(config);
-      if (config.mirror) warn("Mirror mode enabled: destination-only files will be deleted during transfer.");
-      else success("Mirror mode disabled.");
+      if (config.mirror) warn(t("migrate.mirrorEnabled"));
+      else success(t("migrate.mirrorDisabled"));
     } else if (action === "test") {
       await testConnections(config);
     } else if (action === "transfer") {

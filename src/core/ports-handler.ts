@@ -2,7 +2,9 @@ import { spawnSync } from "node:child_process";
 import inquirer from "inquirer";
 import { backgroundCheck, notifyIfUpdateAvailable } from "./update-check";
 import { DetectApp } from "./utils/path";
-import { bullets, error, header, info, kv, panel, section, success, warn } from "./utils/tui";
+import chalk from "chalk";
+import { error, header, info, kv, menuItem, menuSeparator, panel, section, spin, success, warn } from "./utils/tui";
+import { t } from "./utils/i18n";
 
 const scriptDir = __dirname;
 
@@ -225,7 +227,7 @@ function killByPid(pid: number, force: boolean) {
 
 async function maybeKillProcess(entry: PortProcess) {
   if (!entry.pid) {
-    warn("No PID found for this socket; cannot terminate process.");
+    warn(t("ports.noPid"));
     return;
   }
 
@@ -233,13 +235,13 @@ async function maybeKillProcess(entry: PortProcess) {
     {
       type: "confirm",
       name: "proceed",
-      message: `Terminate PID ${entry.pid} (${entry.processName})?`,
+      message: t("ports.killConfirm", entry.pid, entry.processName),
       default: false,
     },
   ]);
 
   if (!proceed) {
-    info("Termination canceled.");
+    info(t("common.killCanceled"));
     return;
   }
 
@@ -247,42 +249,44 @@ async function maybeKillProcess(entry: PortProcess) {
     {
       type: "confirm",
       name: "force",
-      message: "Use force kill if graceful stop fails?",
+      message: t("ports.forceConfirm"),
       default: false,
     },
   ]);
 
   try {
     killByPid(entry.pid, force);
-    success(`PID ${entry.pid} terminated.`);
+    success(t("ports.killed", entry.pid));
   } catch (killError: any) {
-    error(killError?.message || "Failed to terminate process.");
+    error(killError?.message || t("common.killFailed"));
   }
 }
 
 function formatPortRow(entry: PortProcess) {
   const pid = entry.pid ? String(entry.pid) : "-";
-  return `${entry.protocol.toUpperCase().padEnd(3, " ")} :${String(entry.localPort).padEnd(5, " ")} ${entry.processName.padEnd(18, " ")} pid=${pid.padEnd(7, " ")} ${entry.state}`;
+  const protocol = entry.protocol === "tcp" ? chalk.cyan("TCP") : chalk.magenta("UDP");
+  const state = entry.state === "LISTEN" ? chalk.green(entry.state) : chalk.yellow(entry.state);
+  return `${protocol} ${chalk.bold(`:${String(entry.localPort).padEnd(5, " ")}`)} ${entry.processName.padEnd(18, " ")} ${chalk.dim(`pid ${pid.padEnd(7, " ")}`)} ${state}`;
 }
 
 async function inspectPortEntry(entry: PortProcess) {
-  panel("Port details", [
-    kv("Protocol", entry.protocol.toUpperCase()),
-    kv("Local", `${entry.localAddress}:${entry.localPort}`),
-    kv("Remote", entry.remoteAddress),
-    kv("State", entry.state),
-    kv("Process", entry.processName),
-    kv("PID", entry.pid ? String(entry.pid) : "unknown"),
-  ]);
+  panel(`🔌 ${t("ports.details")}`, [
+    kv(t("ports.protocol"), entry.protocol.toUpperCase()),
+    kv(t("ports.local"), chalk.bold(`${entry.localAddress}:${entry.localPort}`)),
+    kv(t("ports.remote"), entry.remoteAddress),
+    kv(t("ports.state"), entry.state),
+    kv(t("ports.process"), entry.processName),
+    kv("PID", entry.pid ? String(entry.pid) : t("common.unknown")),
+  ], { borderColor: "cyan" });
 
   const { action } = await inquirer.prompt([
     {
       type: "list",
       name: "action",
-      message: "Port action:",
+      message: t("ports.action"),
       choices: [
-        { name: "Kill process", value: "kill" },
-        { name: "Back", value: "back" },
+        { name: menuItem("💀", t("ports.kill")), value: "kill" },
+        { name: menuItem("↩ ", t("common.back")), value: "back" },
       ],
     },
   ]);
@@ -295,11 +299,11 @@ async function inspectPortEntry(entry: PortProcess) {
 async function runPortsMenu() {
   await backgroundCheck(scriptDir);
   notifyIfUpdateAvailable(scriptDir);
-  header("TerminalUtils", "Occupied ports monitor");
-  panel("Ports", [
-    "Inspect occupied ports and mapped processes.",
-    "Filter by query/protocol and terminate process by PID.",
-    "Tip: some systems require elevated privileges to see all processes.",
+  await header("TerminalUtils", t("ports.subtitle"));
+  panel(t("ports.title"), [
+    t("ports.intro1"),
+    t("ports.intro2"),
+    chalk.dim(t("ports.intro3")),
   ], { borderColor: "yellow" });
 
   const filters: PortFilters = {
@@ -308,37 +312,38 @@ async function runPortsMenu() {
   };
 
   while (true) {
-    const allEntries = sortEntries(getOccupiedPorts());
+    const allEntries = sortEntries(await spin(t("ports.scanning"), getOccupiedPorts));
     const filtered = applyFilters(allEntries, filters);
 
-    section("Current view", "Active sockets and controls");
-    bullets([
-      `Total sockets: ${allEntries.length}`,
-      `Visible after filter: ${filtered.length}`,
-      `Protocol filter: ${filters.protocol.toUpperCase()}`,
-      `Search filter: ${filters.query || "none"}`,
-      "Mouse support depends on terminal emulator and prompt backend.",
-    ]);
+    section(t("ports.currentView"), t("ports.currentViewDescription"));
+    console.log(`  ${[
+      kv(t("ports.total"), chalk.bold(String(allEntries.length))),
+      kv(t("ports.visible"), chalk.bold(String(filtered.length))),
+      kv(t("ports.protocolFilter"), filters.protocol.toUpperCase()),
+      kv(t("ports.searchFilter"), filters.query ? chalk.yellow(filters.query) : chalk.dim(t("common.none"))),
+    ].join("\n  ")}`);
 
     const portChoices = filtered.slice(0, 40).map((entry, index) => ({
       name: formatPortRow(entry),
       value: `entry:${index}`,
     }));
 
-    const choices: { name: string; value: string }[] = [
+    const choices: any[] = [
       ...portChoices,
-      { name: "Refresh list", value: "refresh" },
-      { name: "Set text filter", value: "set-filter" },
-      { name: "Clear text filter", value: "clear-filter" },
-      { name: "Set protocol filter", value: "set-protocol" },
-      { name: "Back", value: "back" },
+      menuSeparator(),
+      { name: menuItem("🔄", t("ports.refresh")), value: "refresh" },
+      { name: menuItem("🔍", t("ports.setFilter")), value: "set-filter" },
+      { name: menuItem("🧹", t("ports.clearFilter")), value: "clear-filter" },
+      { name: menuItem("🧭", t("ports.setProtocol")), value: "set-protocol" },
+      { name: menuItem("↩ ", t("common.back")), value: "back" },
     ];
 
     const { action } = await inquirer.prompt([
       {
         type: "list",
         name: "action",
-        message: "Select a port entry or action:",
+        message: t("ports.prompt"),
+        loop: false,
         pageSize: 18,
         choices,
       },
@@ -357,7 +362,7 @@ async function runPortsMenu() {
         {
           type: "input",
           name: "query",
-          message: "Filter by port, process, PID, state, or address:",
+          message: t("ports.filterPrompt"),
           default: filters.query,
         },
       ]);
@@ -375,9 +380,9 @@ async function runPortsMenu() {
         {
           type: "list",
           name: "protocol",
-          message: "Choose protocol filter:",
+          message: t("ports.protocolPrompt"),
           choices: [
-            { name: "All", value: "all" },
+            { name: t("common.all"), value: "all" },
             { name: "TCP", value: "tcp" },
             { name: "UDP", value: "udp" },
           ],
@@ -391,7 +396,7 @@ async function runPortsMenu() {
     const index = Number.parseInt(action.replace("entry:", ""), 10);
     const selected = filtered[index];
     if (!selected) {
-      warn("Selected entry is no longer available. Refreshing view.");
+      warn(t("ports.entryGone"));
       continue;
     }
 

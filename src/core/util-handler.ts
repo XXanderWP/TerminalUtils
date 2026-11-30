@@ -9,91 +9,55 @@ import { runMigrateMenu } from "./migrate-handler";
 import { runDiskUsage } from "./disk-usage-handler";
 import { manageGithubAuth } from "./utils/github-auth";
 import { backgroundCheck, interactiveCheck, notifyIfUpdateAvailable } from "./update-check";
-import { header, error, panel, bullets, section } from "./utils/tui";
+import { header, error, panel, section, menuItem, menuSeparator } from "./utils/tui";
 import { DetectApp } from "./utils/path";
 import { migrateLegacySecrets } from "./utils/secrets";
+import { t } from "./utils/i18n";
 
 const scriptDir = __dirname;
 
 try {
   migrateLegacySecrets(scriptDir);
 } catch (migrationError: any) {
-  console.error(`TerminalUtils could not secure saved credentials: ${migrationError.message}`);
+  console.error(t("main.secretsMigrationFailed", migrationError.message));
   process.exit(1);
 }
 
 async function runMainMenu() {
   await backgroundCheck(scriptDir);
   notifyIfUpdateAvailable(scriptDir);
-  header("TerminalUtils", "Interactive terminal utilities");
-  panel("Workspace", [
-    "Pick a focused terminal workflow.",
-    "Each tool keeps prompts short and shows only the next useful step.",
+  await header("TerminalUtils", t("main.subtitle"));
+  panel(t("main.workspace"), [
+    t("main.workspaceLine1"),
+    t("main.workspaceLine2"),
   ]);
 
   while (true) {
-    section("Main Menu", "Choose the area you want to work in");
-    bullets([
-      "Updates checks new releases and can apply them in place.",
-      "SSH opens saved server connections and maintenance actions.",
-      "SSH port forwarding opens local tunnels through a server.",
-      "GitHub tools handle auth, PR creation, and merges.",
-      "Ports shows occupied sockets and allows terminating related processes.",
-      "Unlock finds processes holding a file or folder and terminates them.",
-      "Migration transfers folders directly between remote servers.",
-      "Disk usage scans directories and supports navigation, rescans, and deletion.",
-    ]);
+    section(t("main.menuTitle"), t("main.menuDescription"));
 
     const { action } = await inquirer.prompt([
       {
         type: "list",
         name: "action",
-        message: "What do you want to do?",
+        message: t("main.prompt"),
+        pageSize: 16,
+        loop: false,
         choices: [
-          {
-            name: "Check for updates  ·  inspect and apply newer release",
-            value: "updates",
-          },
-          {
-            name: "Connect to server via SSH  ·  open saved hosts",
-            value: "ssh",
-          },
-          {
-            name: "SSH port forward  ·  temporary tunnels and saved profiles",
-            value: "ssh-port-forward",
-          },
-          {
-            name: "Create and merge GitHub pull request  ·  repo branch flow",
-            value: "upload",
-          },
-          {
-            name: "Occupied ports  ·  inspect sockets and kill processes",
-            value: "ports",
-          },
-          {
-            name: "Unlock path  ·  free file or folder from locking processes",
-            value: "unlock",
-          },
-          {
-            name: "Server migration  ·  transfer folders between hosts",
-            value: "migrate",
-          },
-          {
-            name: "Disk usage  ·  browse directory sizes and remove entries",
-            value: "disk-usage",
-          },
-          {
-            name: "GitHub authorization  ·  manage OAuth or token",
-            value: "github-auth",
-          },
-          {
-            name: "Update project version  ·  bump and tag release",
-            value: "version",
-          },
-          {
-            name: "Exit",
-            value: "exit",
-          },
+          menuSeparator(t("main.groupServers")),
+          { name: menuItem("🖥 ", t("main.ssh"), t("main.sshHint")), value: "ssh" },
+          { name: menuItem("🔀", t("main.portForward"), t("main.portForwardHint")), value: "ssh-port-forward" },
+          { name: menuItem("🚚", t("main.migrate"), t("main.migrateHint")), value: "migrate" },
+          menuSeparator(t("main.groupSystem")),
+          { name: menuItem("🔌", t("main.ports"), t("main.portsHint")), value: "ports" },
+          { name: menuItem("🔓", t("main.unlock"), t("main.unlockHint")), value: "unlock" },
+          { name: menuItem("💾", t("main.diskUsage"), t("main.diskUsageHint")), value: "disk-usage" },
+          menuSeparator(t("main.groupGithub")),
+          { name: menuItem("🚀", t("main.upload"), t("main.uploadHint")), value: "upload" },
+          { name: menuItem("🔑", t("main.githubAuth"), t("main.githubAuthHint")), value: "github-auth" },
+          { name: menuItem("🏷 ", t("main.version"), t("main.versionHint")), value: "version" },
+          menuSeparator(t("main.groupApp")),
+          { name: menuItem("⬆️ ", t("main.updates"), t("main.updatesHint")), value: "updates" },
+          { name: menuItem("👋", t("common.exit")), value: "exit" },
         ],
       },
     ]);

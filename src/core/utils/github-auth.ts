@@ -1,5 +1,7 @@
 import inquirer from "inquirer";
-import { info, warn, success, panel, kv, section, bullets, step } from "./tui";
+import chalk from "chalk";
+import { warn, success, panel, kv, section, bullets, step, spin, menuItem, menuSeparator, badge } from "./tui";
+import { t } from "./i18n";
 import { deleteSecret, getSecret, setSecret, GITHUB_TOKEN_ACCOUNT } from "./secrets";
 
 const OAUTH_CLIENT_ID = process.env.GITHUB_OAUTH_CLIENT_ID || "Ov23liMczaz46uIHIsZv";
@@ -111,36 +113,38 @@ async function pollForDeviceToken(deviceCode: string, intervalSeconds: number) {
     }
 
     if (payload.error === "expired_token") {
-      throw new Error("Device code expired. Start authorization again.");
+      throw new Error(t("auth.expired"));
     }
 
     if (payload.error === "access_denied") {
-      throw new Error("GitHub authorization was canceled.");
+      throw new Error(t("auth.denied"));
     }
 
-    throw new Error(payload.error_description || payload.error || "GitHub device authorization failed.");
+    throw new Error(payload.error_description || payload.error || t("auth.deviceFailed"));
   }
 }
 
 async function startDeviceFlow() {
-  const device = await requestDeviceCode();
-  panel("GitHub OAuth", [
-    kv("Open", device.verification_uri),
-    kv("Code", device.user_code),
+  const device = await spin(t("auth.requestingCode"), requestDeviceCode);
+  panel("🔑 GitHub OAuth", [
+    kv(t("auth.open"), chalk.underline(device.verification_uri)),
+    kv(t("auth.code"), badge(device.user_code, "#f4b860")),
     kv("Scope", OAUTH_SCOPE),
-    kv("Client ID", OAUTH_CLIENT_ID),
+    kv("Client ID", chalk.dim(OAUTH_CLIENT_ID)),
   ], { borderColor: "cyan" });
   bullets([
-    "Open the GitHub device page in any browser.",
-    "Enter the code exactly as shown.",
-    "Return here after approving access.",
+    t("auth.device1"),
+    t("auth.device2"),
+    t("auth.device3"),
   ]);
-  step("Wait for approval", `GitHub checks every ${Number(device.interval || 5)}s`);
 
-  const tokenPayload = await pollForDeviceToken(device.device_code, Number(device.interval || 5));
+  const tokenPayload = await spin(
+    t("auth.waiting", Number(device.interval || 5)),
+    () => pollForDeviceToken(device.device_code, Number(device.interval || 5)),
+  );
   const user = await validateGithubToken(tokenPayload.access_token);
   writeStoredAuth(tokenPayload.access_token);
-  success(`Authorized as ${user.login} via GitHub OAuth.`);
+  success(t("auth.authorizedOAuth", user.login));
   return { token: tokenPayload.access_token, user };
 }
 
@@ -149,9 +153,9 @@ async function promptForToken() {
     {
       type: "password",
       name: "token",
-      message: "Paste GitHub token (classic or fine-grained):",
+      message: t("auth.pasteToken"),
       mask: "*",
-      validate: (value) => (value.trim().length > 0 ? true : "Token is required."),
+      validate: (value) => (value.trim().length > 0 ? true : t("auth.tokenRequired")),
     },
   ]);
 
@@ -159,32 +163,32 @@ async function promptForToken() {
 }
 
 function printTokenHelp() {
-  section("Authorization help", "Choose OAuth for the smoothest CLI flow");
-  panel("Manual token fallback", [
-    "Open: https://github.com/settings/tokens",
-    "Classic token scopes: repo",
-    "Fine-grained permissions: Pull requests read/write, Contents read/write, Metadata read",
-    `OAuth app review page: https://github.com/settings/connections/applications/${OAUTH_CLIENT_ID}`,
+  section(t("auth.helpTitle"), t("auth.helpDescription"));
+  panel(t("auth.manualFallback"), [
+    t("auth.help1", "https://github.com/settings/tokens"),
+    t("auth.help2"),
+    t("auth.help3"),
+    t("auth.help4", `https://github.com/settings/connections/applications/${OAUTH_CLIENT_ID}`),
   ]);
   bullets([
-    "If an organization enforces OAuth App restrictions, an org owner must approve this app.",
-    "A PAT can still work as fallback when org policy allows it.",
+    t("auth.helpOrg"),
+    t("auth.helpPat"),
   ]);
-  warn("Saved credentials are stored in the operating system credential store.");
+  warn(t("auth.keyringNote"));
 }
 
 async function ensureGithubAuth() {
   const currentToken = getGithubToken();
   if (currentToken) {
     try {
-      const user = await validateGithubToken(currentToken);
-      panel("GitHub session", [
-        kv("Authorized as", user.login),
-        kv("Source", process.env.GITHUB_TOKEN || process.env.GH_TOKEN ? "environment" : "saved session"),
+      const user = await spin(t("auth.validating"), () => validateGithubToken(currentToken));
+      panel(t("auth.session"), [
+        kv(t("auth.authorizedAs"), chalk.bold(user.login)),
+        kv(t("auth.source"), process.env.GITHUB_TOKEN || process.env.GH_TOKEN ? t("auth.sourceEnv") : t("auth.sourceSaved")),
       ], { borderColor: "green" });
       return { token: currentToken, user };
     } catch {
-      warn("Saved GitHub token is invalid or expired.");
+      warn(t("auth.savedInvalid"));
     }
   }
 
@@ -193,12 +197,12 @@ async function ensureGithubAuth() {
       {
         type: "list",
         name: "action",
-        message: "GitHub authorization is required. Choose an action:",
+        message: t("auth.required"),
         choices: [
-          { name: "Sign in with GitHub OAuth", value: "oauth" },
-          { name: "Paste and save token", value: "save" },
-          { name: "Show token setup help", value: "help" },
-          { name: "Cancel", value: "cancel" },
+          { name: menuItem("🌐", t("auth.signIn")), value: "oauth" },
+          { name: menuItem("📋", t("auth.pasteSave")), value: "save" },
+          { name: menuItem("❔", t("auth.showHelp")), value: "help" },
+          { name: menuItem("✖ ", t("common.cancel")), value: "cancel" },
         ],
       },
     ]);
@@ -223,12 +227,12 @@ async function ensureGithubAuth() {
 
     const token = await promptForToken();
     try {
-      const user = await validateGithubToken(token);
+      const user = await spin(t("auth.validating"), () => validateGithubToken(token));
       writeStoredAuth(token);
-      success(`Authorized as ${user.login}.`);
+      success(t("auth.authorized", user.login));
       return { token, user };
     } catch (authError: any) {
-      warn(`Token validation failed: ${authError.message}`);
+      warn(t("auth.validationFailed", authError.message));
     }
   }
 }
@@ -239,33 +243,34 @@ async function manageGithubAuth() {
 
   if (token) {
     try {
-      currentUser = await validateGithubToken(token);
+      currentUser = await spin(t("auth.validating"), () => validateGithubToken(token));
     } catch {
-      warn("Current GitHub token is invalid or expired.");
+      warn(t("auth.currentInvalid"));
     }
   }
 
-  panel("Current auth state", [
-    kv("Status", currentUser ? "authorized" : "not configured"),
-    kv("User", currentUser?.login || "-"),
-    kv("Storage", readStoredAuth() ? "saved locally" : "environment only / none"),
-  ]);
+  panel(`🔑 ${t("auth.state")}`, [
+    kv(t("auth.status"), currentUser ? chalk.green(`● ${t("auth.statusAuthorized")}`) : chalk.yellow(`○ ${t("auth.statusNone")}`)),
+    kv(t("common.user"), currentUser?.login || "-"),
+    kv(t("auth.storage"), readStoredAuth() ? t("auth.storageSaved") : t("auth.storageNone")),
+  ], { borderColor: currentUser ? "green" : "yellow" });
   bullets([
-    "OAuth device flow avoids manual token copying.",
-    "Manual token entry stays available as a fallback.",
+    t("auth.tip1"),
+    t("auth.tip2"),
   ]);
 
   const { action } = await inquirer.prompt([
     {
       type: "list",
       name: "action",
-      message: "GitHub authorization:",
+      message: t("auth.menuPrompt"),
       choices: [
-        { name: "Sign in with GitHub OAuth", value: "oauth" },
-        { name: token ? "Replace saved token" : "Add token", value: "save" },
-        { name: "Show token setup help", value: "help" },
-        { name: "Remove saved token", value: "remove", disabled: !readStoredAuth() },
-        { name: "Back", value: "back" },
+        { name: menuItem("🌐", t("auth.signIn")), value: "oauth" },
+        { name: menuItem("📋", token ? t("auth.replaceToken") : t("auth.addToken")), value: "save" },
+        { name: menuItem("❔", t("auth.showHelp")), value: "help" },
+        { name: menuItem("🗑 ", t("auth.removeToken")), value: "remove", disabled: !readStoredAuth() },
+        menuSeparator(),
+        { name: menuItem("↩ ", t("common.back")), value: "back" },
       ],
     },
   ]);
@@ -286,14 +291,14 @@ async function manageGithubAuth() {
 
   if (action === "remove") {
     removeStoredAuth();
-    success("Saved GitHub token removed.");
+    success(t("auth.removed"));
     return;
   }
 
   const newToken = await promptForToken();
-  const user = await validateGithubToken(newToken);
+  const user = await spin(t("auth.validating"), () => validateGithubToken(newToken));
   writeStoredAuth(newToken);
-  success(`Authorized as ${user.login}.`);
+  success(t("auth.authorized", user.login));
 }
 
 export {

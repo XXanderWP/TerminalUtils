@@ -5,7 +5,8 @@ import inquirer from "inquirer";
 import { backgroundCheck, notifyIfUpdateAvailable } from "./update-check";
 import { ensureGithubAuth } from "./utils/github-auth";
 import { loadRepoOptions, saveRepoOptions } from "./utils/repos";
-import { header, info, warn, success, error, panel, kv, section, step, bullets } from "./utils/tui";
+import { header, info, success, error, panel, kv, section, step, bullets, spin, menuItem, badge } from "./utils/tui";
+import { t } from "./utils/i18n";
 import { DetectApp } from "./utils/path";
 
 const scriptDir = __dirname;
@@ -51,8 +52,8 @@ function parseRemoteToSlug(url: string) {
 function formatRepo(item: { name?: string; repo: string; pairs?: { head: string; base: string }[] }) {
   const name = item.name || item.repo;
   const firstPair = Array.isArray(item.pairs) && item.pairs[0] ? item.pairs[0] : null;
-  const pairPart = firstPair ? `${firstPair.head} -> ${firstPair.base}` : "no pairs";
-  return `${name} (${pairPart}) [${item.repo}]`;
+  const pairPart = firstPair ? `${firstPair.head} → ${firstPair.base}` : t("upload.noPairs");
+  return menuItem("📦", name, `${pairPart}  [${item.repo}]`);
 }
 
 async function githubApi(method: string, endpoint: string, token: string, body?: any) {
@@ -93,19 +94,19 @@ function isOAuthAppRestrictionError(err: any) {
 function showOAuthRestrictionGuidance(repoSlug: string, userLogin: string) {
   const org = repoSlug.split("/")[0] || "organization";
   panel(
-    "OAuth app blocked by organization policy",
+    t("upload.oauthBlocked"),
     [
-      kv("Organization", org),
-      kv("User", userLogin || "unknown"),
-      "The token is valid, but this OAuth App is not approved for org data access.",
+      kv(t("upload.organization"), org),
+      kv(t("common.user"), userLogin || t("common.unknown")),
+      t("upload.oauthBlockedLine"),
     ],
     { borderColor: "yellow" }
   );
-  section("How to fix", "Pick one option");
+  section(t("upload.howToFix"), t("upload.pickOne"));
   bullets([
-    "Ask an org owner to approve this OAuth App in Organization Settings -> Third-party access.",
-    "Or switch to a Personal Access Token (classic: repo, or fine-grained with PR/Contents permissions).",
-    "Then run upload again.",
+    t("upload.fix1"),
+    t("upload.fix2"),
+    t("upload.fix3"),
   ]);
 }
 
@@ -163,7 +164,7 @@ async function maybeAddDetectedRepo(repoOptions: { name?: string; repo: string; 
     {
       type: "confirm",
       name: "addRepo",
-      message: `Detected ${remoteSlug}, add it to repos.json with inferred branch pairs?`,
+      message: t("upload.addDetected", remoteSlug),
       default: false,
     },
   ]);
@@ -180,7 +181,7 @@ async function maybeAddDetectedRepo(repoOptions: { name?: string; repo: string; 
 
   const next = [...repoOptions, newEntry];
   saveRepoOptions(next, scriptDir);
-  success(`Added ${remoteSlug} to repos.json.`);
+  success(t("upload.addedRepo", remoteSlug));
   return next;
 }
 
@@ -197,7 +198,7 @@ async function selectRepo(repoOptions: { name?: string; repo: string; pairs?: { 
         {
           type: "confirm",
           name: "useDetected",
-          message: `Use detected repository ${detected.repo}?`,
+          message: t("upload.useDetected", detected.repo),
           default: true,
         },
       ]);
@@ -207,16 +208,17 @@ async function selectRepo(repoOptions: { name?: string; repo: string; pairs?: { 
     }
   }
 
+  const cancel = menuItem("✖ ", t("common.cancel"));
   const { repoKey } = await inquirer.prompt([
     {
       type: "list",
       name: "repoKey",
-      message: "Select repository:",
-      choices: [...map.keys(), "Cancel"],
+      message: t("upload.selectRepo"),
+      choices: [...map.keys(), cancel],
     },
   ]);
 
-  if (repoKey === "Cancel") {
+  if (repoKey === cancel) {
     return null;
   }
 
@@ -226,21 +228,21 @@ async function selectRepo(repoOptions: { name?: string; repo: string; pairs?: { 
 async function selectPair(selectedRepo: { name?: string; repo: string; pairs?: { head: string; base: string }[] }) {
   const pairs = Array.isArray(selectedRepo.pairs) ? selectedRepo.pairs : [];
   if (pairs.length === 0) {
-    error("No branch pairs configured for this repository.");
+    error(t("upload.noPairsConfigured"));
     return null;
   }
 
   const choices = pairs.map((pair) => ({
-    name: `${pair.head} -> ${pair.base}`,
+    name: menuItem("🔀", `${pair.head} → ${pair.base}`),
     value: pair,
   }));
-  choices.push({ name: "Cancel", value: null as any });
+  choices.push({ name: menuItem("✖ ", t("common.cancel")), value: null as any });
 
   const { pair } = await inquirer.prompt([
     {
       type: "list",
       name: "pair",
-      message: `Select branch pair for ${selectedRepo.repo}:`,
+      message: t("upload.selectPair", selectedRepo.repo),
       choices,
     },
   ]);
@@ -281,67 +283,67 @@ async function mergePullRequest(repoSlug: string, prNumber: number, token: strin
 async function runUploadMenu() {
   await backgroundCheck(scriptDir);
   notifyIfUpdateAvailable(scriptDir);
-  header("TerminalUtils", "GitHub pull request and merge");
-  panel("Flow", [
-    "1. Resolve GitHub authorization",
-    "2. Pick repository and branch direction",
-    "3. Create PR if needed and merge it",
+  await header("TerminalUtils", t("upload.subtitle"));
+  panel(t("upload.flow"), [
+    `${badge("1", "#6dd3ce")} ${t("upload.flow1")}`,
+    `${badge("2", "#6dd3ce")} ${t("upload.flow2")}`,
+    `${badge("3", "#6dd3ce")} ${t("upload.flow3")}`,
   ], { borderColor: "yellow" });
 
   const auth = await ensureGithubAuth();
   if (!auth?.token) {
-    info("GitHub authorization canceled.");
+    info(t("upload.authCanceled"));
     return;
   }
   const token = auth.token;
-  panel("Session", [kv("GitHub user", auth.user?.login || "unknown")]);
+  panel(t("upload.session"), [kv(t("upload.githubUser"), auth.user?.login || t("common.unknown"))]);
 
   const remoteUrl = getGitRemoteUrl();
   const remoteSlug = parseRemoteToSlug(remoteUrl);
-  section("Repository Context", "Detection from current git remote");
-  panel("Detected remote", [
-    kv("Origin", remoteUrl || "not found"),
-    kv("Repo slug", remoteSlug || "not detected"),
+  section(t("upload.repoContext"), t("upload.repoContextDescription"));
+  panel(t("upload.detectedRemote"), [
+    kv("Origin", remoteUrl || t("common.notFound")),
+    kv(t("upload.repoSlug"), remoteSlug || t("upload.notDetected")),
   ]);
 
   let repoOptions = loadRepoOptions(scriptDir);
   repoOptions = await maybeAddDetectedRepo(repoOptions, remoteSlug);
 
   if (repoOptions.length === 0) {
-    throw new Error("No repositories configured. Add entries in repos.json.");
+    throw new Error(t("upload.noRepos"));
   }
 
   const selectedRepo = await selectRepo(repoOptions, remoteSlug);
   if (!selectedRepo) {
-    info("Canceled.");
+    info(t("common.canceled"));
     return;
   }
-  panel("Selected repository", [
-    kv("Name", selectedRepo.name || selectedRepo.repo),
+  panel(t("upload.selectedRepo"), [
+    kv(t("common.name"), selectedRepo.name || selectedRepo.repo),
     kv("Slug", selectedRepo.repo),
-    kv("Pairs", String(selectedRepo.pairs?.length || 0)),
+    kv(t("upload.pairs"), String(selectedRepo.pairs?.length || 0)),
   ]);
 
   const pair = await selectPair(selectedRepo);
   if (!pair) {
-    info("Canceled.");
+    info(t("common.canceled"));
     return;
   }
-  section("Execution Plan", "About to run GitHub API operations");
+  section(t("upload.plan"), t("upload.planDescription"));
   bullets([
-    `Head branch: ${pair.head}`,
-    `Base branch: ${pair.base}`,
-    "Open PR will be reused when possible.",
+    t("upload.headBranch", pair.head),
+    t("upload.baseBranch", pair.base),
+    t("upload.reusePr"),
   ]);
 
-  let pr;
+  let pr: any;
   try {
-    step("Create or find pull request", `${selectedRepo.repo}  ${pair.head} -> ${pair.base}`);
-    pr = await ensurePullRequest(selectedRepo.repo, pair, token);
-    success(`Pull request ready: #${pr.number}`);
+    step(t("upload.stepCreate"), `${selectedRepo.repo}  ${pair.head} → ${pair.base}`);
+    pr = await spin(t("upload.creating"), () => ensurePullRequest(selectedRepo.repo, pair, token));
+    success(t("upload.prReady", pr.number));
 
-    step("Merge pull request", `#${pr.number}`);
-    await mergePullRequest(selectedRepo.repo, pr.number, token);
+    step(t("upload.stepMerge"), `#${pr.number}`);
+    await spin(t("upload.merging", pr.number), () => mergePullRequest(selectedRepo.repo, pr.number, token));
   } catch (runError) {
     if (isOAuthAppRestrictionError(runError)) {
       showOAuthRestrictionGuidance(selectedRepo.repo, auth.user?.login);
@@ -350,11 +352,11 @@ async function runUploadMenu() {
     throw runError;
   }
 
-  success("Pull request merged successfully.");
-  panel("Useful links", [
-    `Repository: https://github.com/${selectedRepo.repo}`,
-    `Pull Request: https://github.com/${selectedRepo.repo}/pull/${pr.number}`,
-    `Actions: https://github.com/${selectedRepo.repo}/actions`,
+  success(t("upload.merged"));
+  panel(t("upload.links"), [
+    kv(t("upload.linkRepo"), `https://github.com/${selectedRepo.repo}`),
+    kv("Pull Request", `https://github.com/${selectedRepo.repo}/pull/${pr.number}`),
+    kv("Actions", `https://github.com/${selectedRepo.repo}/actions`),
   ], { borderColor: "green" });
 }
 

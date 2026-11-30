@@ -2,6 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { Entry } from "@napi-rs/keyring";
+import { t } from "./i18n";
 
 const SERVICE_NAME = "TerminalUtils";
 const GITHUB_TOKEN_ACCOUNT = "github-token";
@@ -34,12 +35,12 @@ export function migrateLegacySecrets(scriptDir: string) {
     try {
       parsed = JSON.parse(fs.readFileSync(authFile, "utf8"));
     } catch {
-      throw new Error("Could not migrate legacy GitHub credentials: the saved auth file is invalid.");
+      throw new Error(t("secrets.invalidFile"));
     }
 
     if (parsed.token !== undefined) {
       if (typeof parsed.token !== "string" || !parsed.token) {
-        throw new Error("Could not migrate legacy GitHub credentials: the saved token is invalid.");
+        throw new Error(t("secrets.invalidToken"));
       }
       setSecret(GITHUB_TOKEN_ACCOUNT, parsed.token);
       fs.rmSync(authFile, { force: true });

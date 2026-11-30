@@ -5,7 +5,8 @@ import { spawn } from "node:child_process";
 import inquirer from "inquirer";
 import { backgroundCheck, notifyIfUpdateAvailable } from "./update-check";
 import { DetectApp } from "./utils/path";
-import { error, header, info, kv, panel, section, success, warn } from "./utils/tui";
+import { error, header, info, kv, menuItem, menuSeparator, panel, section, success, warn } from "./utils/tui";
+import { t } from "./utils/i18n";
 
 const scriptDir = __dirname;
 const configDir = path.join(os.homedir(), ".config", "terminalutils");
@@ -42,7 +43,7 @@ function loadSettings(): ForwardSettings {
         : [],
     };
   } catch {
-    warn(`Could not read ${configFile}; starting with an empty forward catalog.`);
+    warn(t("forward.readFailed", configFile));
     return { forwards: [] };
   }
 }
@@ -58,16 +59,16 @@ function saveSettings(settings: ForwardSettings) {
 }
 
 function validateHost(value: string) {
-  return /^[A-Za-z0-9][A-Za-z0-9.:_%\-]*$/.test(value.trim()) || "Enter a valid hostname or IP address.";
+  return /^[A-Za-z0-9][A-Za-z0-9.:_%\-]*$/.test(value.trim()) || t("validate.host");
 }
 
 function validateUser(value: string) {
-  return /^[A-Za-z_][A-Za-z0-9_.-]*$/.test(value.trim()) || "Use a valid SSH username.";
+  return /^[A-Za-z_][A-Za-z0-9_.-]*$/.test(value.trim()) || t("validate.user");
 }
 
 function validatePort(value: string) {
   const port = Number(value);
-  return Number.isInteger(port) && port > 0 && port < 65536 || "Port must be between 1 and 65535.";
+  return Number.isInteger(port) && port > 0 && port < 65536 || t("validate.port");
 }
 
 function sshTarget(forward: ForwardProfile) {
@@ -78,7 +79,7 @@ function sshTarget(forward: ForwardProfile) {
 }
 
 function formatForward(forward: ForwardProfile) {
-  return `localhost:${forward.localPort} → ${forward.remoteHost}:${forward.remotePort} via ${sshTarget(forward)}`;
+  return t("forward.format", forward.localPort, forward.remoteHost, forward.remotePort, sshTarget(forward));
 }
 
 async function promptForward(includeName: boolean): Promise<ForwardProfile> {
@@ -87,47 +88,47 @@ async function promptForward(includeName: boolean): Promise<ForwardProfile> {
     questions.push({
       type: "input",
       name: "name",
-      message: "Profile name:",
-      validate: (value: string) => value.trim().length > 0 || "Profile name is required.",
+      message: t("forward.profileName"),
+      validate: (value: string) => value.trim().length > 0 || t("forward.profileNameRequired"),
     });
   }
   questions.push(
     {
       type: "input",
       name: "host",
-      message: "SSH server host or IP:",
+      message: t("forward.sshHost"),
       validate: validateHost,
     },
     {
       type: "input",
       name: "user",
-      message: "SSH user:",
+      message: t("common.sshUser"),
       validate: validateUser,
     },
     {
       type: "input",
       name: "sshPort",
-      message: "SSH port:",
+      message: t("common.sshPort"),
       default: "22",
       validate: validatePort,
     },
     {
       type: "input",
       name: "localPort",
-      message: "Local port to open:",
+      message: t("forward.localPort"),
       validate: validatePort,
     },
     {
       type: "input",
       name: "remoteHost",
-      message: "Destination host as seen from the SSH server:",
+      message: t("forward.remoteHost"),
       default: "127.0.0.1",
       validate: validateHost,
     },
     {
       type: "input",
       name: "remotePort",
-      message: "Destination port:",
+      message: t("forward.remotePort"),
       validate: validatePort,
     },
   );
@@ -145,11 +146,11 @@ async function promptForward(includeName: boolean): Promise<ForwardProfile> {
 }
 
 async function startForward(forward: ForwardProfile) {
-  panel("SSH port forward", [
-    kv("Forward", `127.0.0.1:${forward.localPort} → ${forward.remoteHost}:${forward.remotePort}`),
-    kv("SSH server", `${sshTarget(forward)}:${forward.sshPort}`),
-  ]);
-  info("Forward active. Press Ctrl+C to stop it.");
+  panel(`🔀 ${t("forward.panelTitle")}`, [
+    kv(t("forward.forward"), `127.0.0.1:${forward.localPort} → ${forward.remoteHost}:${forward.remotePort}`),
+    kv(t("forward.sshServer"), `${sshTarget(forward)}:${forward.sshPort}`),
+  ], { borderColor: "green" });
+  info(t("forward.active"));
 
   await new Promise<void>((resolve, reject) => {
     const child = spawn("ssh", [
@@ -162,11 +163,11 @@ async function startForward(forward: ForwardProfile) {
     child.once("error", reject);
     child.once("close", (code, signal) => {
       if (signal === "SIGINT" || signal === "SIGTERM") {
-        info("Port forward stopped.");
+        info(t("forward.stopped"));
       } else if (code !== 0) {
-        warn(`SSH port forward exited with code ${code ?? "unknown"}.`);
+        warn(t("forward.exited", code ?? "?"));
       } else {
-        info("Port forward stopped.");
+        info(t("forward.stopped"));
       }
       resolve();
     });
@@ -176,17 +177,17 @@ async function startForward(forward: ForwardProfile) {
 async function addSavedForward(settings: ForwardSettings) {
   const forward = await promptForward(true);
   if (settings.forwards.some((item) => item.name.toLowerCase() === forward.name.toLowerCase())) {
-    error(`A profile named "${forward.name}" already exists.`);
+    error(t("forward.exists", forward.name));
     return;
   }
   settings.forwards.push(forward);
   saveSettings(settings);
-  success(`Saved forward "${forward.name}".`);
+  success(t("forward.saved", forward.name));
 }
 
 async function selectSavedForward(settings: ForwardSettings, message: string) {
   if (settings.forwards.length === 0) {
-    info("No saved forwards. Add a profile or start a temporary forward.");
+    info(t("forward.none"));
     return null;
   }
 
@@ -196,7 +197,7 @@ async function selectSavedForward(settings: ForwardSettings, message: string) {
       name: "selected",
       message,
       choices: settings.forwards.map((forward, index) => ({
-        name: `${forward.name}  ·  ${formatForward(forward)}`,
+        name: menuItem("🔗", forward.name, formatForward(forward)),
         value: index,
       })),
     },
@@ -205,38 +206,40 @@ async function selectSavedForward(settings: ForwardSettings, message: string) {
 }
 
 async function removeSavedForward(settings: ForwardSettings) {
-  const selected = await selectSavedForward(settings, "Select a forward to remove:");
+  const selected = await selectSavedForward(settings, t("forward.selectRemove"));
   if (!selected) return;
 
   settings.forwards = settings.forwards.filter((forward) => forward !== selected);
   saveSettings(settings);
-  success(`Removed forward "${selected.name}".`);
+  success(t("forward.removed", selected.name));
 }
 
 async function runSshPortForwardMenu() {
   await backgroundCheck(scriptDir);
   notifyIfUpdateAvailable(scriptDir);
-  header("TerminalUtils", "SSH port forwarding");
+  await header("TerminalUtils", t("forward.subtitle"));
 
   while (true) {
     const settings = loadSettings();
-    panel("Forward catalog", [
-      kv("Saved forwards", String(settings.forwards.length)),
-      kv("Settings", configFile),
+    panel(t("forward.catalog"), [
+      kv(t("forward.savedCount"), String(settings.forwards.length)),
+      kv(t("common.settings"), configFile),
     ]);
-    section("Port forwarding", "Start a temporary tunnel or reuse a saved profile");
+    section(t("forward.sectionTitle"), t("forward.sectionDescription"));
 
     const { action } = await inquirer.prompt([
       {
         type: "list",
         name: "action",
-        message: "Choose an action:",
+        message: t("common.chooseAction"),
+        loop: false,
         choices: [
-          { name: "Start temporary forward", value: "temporary" },
-          { name: `Start saved forward (${settings.forwards.length})`, value: "start-saved" },
-          { name: "Add saved forward", value: "add" },
-          { name: `Remove saved forward (${settings.forwards.length})`, value: "remove" },
-          { name: "Back", value: "back" },
+          { name: menuItem("⚡", t("forward.startTemporary")), value: "temporary" },
+          { name: menuItem("▶️ ", t("forward.startSaved"), String(settings.forwards.length)), value: "start-saved" },
+          menuSeparator(),
+          { name: menuItem("➕", t("forward.add")), value: "add" },
+          { name: menuItem("🗑 ", t("forward.remove"), String(settings.forwards.length)), value: "remove" },
+          { name: menuItem("↩ ", t("common.back")), value: "back" },
         ],
       },
     ]);
@@ -245,7 +248,7 @@ async function runSshPortForwardMenu() {
     if (action === "temporary") {
       await startForward(await promptForward(false));
     } else if (action === "start-saved") {
-      const selected = await selectSavedForward(settings, "Select a saved forward:");
+      const selected = await selectSavedForward(settings, t("forward.selectStart"));
       if (selected) await startForward(selected);
     } else if (action === "add") {
       await addSavedForward(settings);

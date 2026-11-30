@@ -3,7 +3,8 @@ import os from "node:os";
 import path from "node:path";
 import AdmZip from "adm-zip";
 import inquirer from "inquirer";
-import { info, warn, success, error } from "./utils/tui";
+import { info, warn, success, error, panel, spin, kv, createSpinner } from "./utils/tui";
+import { t } from "./utils/i18n";
 
 const OWNER = "XXanderWP";
 const REPO = "TerminalUtils";
@@ -149,9 +150,11 @@ function notifyIfUpdateAvailable(scriptDir = __dirname) {
   const installDir = resolveInstallDir(scriptDir);
   const flag = readFlag(installDir);
   if (flag?.latest) {
-    warn(
-      `Update available (${flag.latest}). Open the main utility and choose \"Check for updates\".`
-    );
+    panel(`⬆️  ${t("update.availableTitle")}`, [
+      kv(t("update.latest"), flag.latest),
+      kv(t("update.local"), flag.local || "?"),
+      t("update.howTo"),
+    ], { borderColor: "yellow" });
   }
 }
 
@@ -203,7 +206,7 @@ async function downloadAndApplyUpdate(
   destDir = __dirname
 ) {
   if (!zipUrl) {
-    error("No zip URL for release.");
+    error(t("update.noZip"));
     return false;
   }
 
@@ -212,12 +215,9 @@ async function downloadAndApplyUpdate(
   const extractPath = path.join(tmpRoot, "extract");
 
   try {
-    info("Downloading update package...");
-    await downloadFile(zipUrl, zipPath);
+    await spin(t("update.downloading"), () => downloadFile(zipUrl, zipPath), t("update.downloaded"));
 
-    info("Extracting update package...");
-    const zip = new AdmZip(zipPath);
-    zip.extractAllTo(extractPath, true);
+    await spin(t("update.extracting"), () => new AdmZip(zipPath).extractAllTo(extractPath, true), t("update.extracted"));
 
     let top = extractPath;
     if (!fs.existsSync(path.join(top, "VERSION"))) {
@@ -229,12 +229,12 @@ async function downloadAndApplyUpdate(
     }
 
     if (!top) {
-      throw new Error("Update package does not contain a VERSION file.");
+      throw new Error(t("update.noVersionFile"));
     }
 
     const packageVersion = getLocalVersion(top);
     if (!packageVersion || compareVersions(packageVersion, expectedVersion) !== 0) {
-      throw new Error(`Update package version does not match ${expectedVersion}.`);
+      throw new Error(t("update.versionMismatch", expectedVersion));
     }
 
     for (const name of fs.readdirSync(top)) {
@@ -265,10 +265,10 @@ async function downloadAndApplyUpdate(
       }
     }
 
-    success("Update applied. Restart the utility.");
+    success(t("update.applied"));
     return true;
   } catch (updateError: any) {
-    error(`Update failed: ${updateError.message}`);
+    error(t("update.failed", updateError.message));
     return false;
   } finally {
     fs.rmSync(tmpRoot, { recursive: true, force: true });
@@ -299,6 +299,7 @@ async function resolveLatest(scriptDir = __dirname) {
 }
 
 async function backgroundCheck(scriptDir = __dirname) {
+  const spinner = createSpinner(t("update.checking"));
   try {
     const installDir = resolveInstallDir(scriptDir);
     const latest = await resolveLatest(installDir);
@@ -315,40 +316,42 @@ async function backgroundCheck(scriptDir = __dirname) {
     }
   } catch {
     // Silent in background mode.
+  } finally {
+    spinner.stop();
   }
 }
 
 async function interactiveCheck(scriptDir = __dirname) {
   try {
     const installDir = resolveInstallDir(scriptDir);
-    const latest = await resolveLatest(installDir);
+    const latest = await spin(t("update.checking"), () => resolveLatest(installDir));
     const localVersion = getLocalVersion(installDir);
 
     if (!localVersion) {
-      warn("Local version not found in VERSION file.");
+      warn(t("update.noLocalVersion"));
       return;
     }
 
     if (!latest?.tag) {
-      warn("No releases found on GitHub.");
+      warn(t("update.noReleases"));
       return;
     }
 
     const cmp = compareVersions(latest.tag, localVersion);
     if (cmp > 0) {
-      warn(`Update available: ${latest.tag} (local: ${localVersion}).`);
+      warn(t("update.available", latest.tag, localVersion));
       writeFlag(latest.tag, localVersion, installDir);
       const { applyNow } = await inquirer.prompt([
         {
           type: "confirm",
           name: "applyNow",
-          message: `Download and apply ${latest.tag} now?`,
+          message: t("update.applyConfirm", latest.tag),
           default: false,
         },
       ]);
 
       if (!applyNow) {
-        info("Update skipped.");
+        info(t("update.skipped"));
         return;
       }
 
@@ -364,15 +367,15 @@ async function interactiveCheck(scriptDir = __dirname) {
     }
 
     if (cmp === 0) {
-      success(`You are up to date (version ${localVersion}).`);
+      success(t("update.upToDate", localVersion));
       removeFlag(installDir);
       return;
     }
 
-    info(`Local version (${localVersion}) is newer than latest release (${latest.tag}).`);
+    info(t("update.localNewer", localVersion, latest.tag));
     removeFlag(installDir);
   } catch (checkError: any) {
-    error(`Could not check updates: ${checkError.message}`);
+    error(t("update.checkFailed", checkError.message));
   }
 }
 

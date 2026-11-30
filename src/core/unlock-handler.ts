@@ -4,7 +4,9 @@ import path from "node:path";
 import inquirer from "inquirer";
 import { backgroundCheck, notifyIfUpdateAvailable } from "./update-check";
 import { DetectApp } from "./utils/path";
-import { bullets, error, header, info, kv, panel, section, success, warn } from "./utils/tui";
+import chalk from "chalk";
+import { bullets, error, header, info, kv, panel, section, spin, success, warn } from "./utils/tui";
+import { t } from "./utils/i18n";
 
 const scriptDir = __dirname;
 
@@ -60,7 +62,7 @@ function resolveTargetPath(inputPath: string) {
   const resolved = path.resolve(expanded);
 
   if (!existsSync(resolved)) {
-    throw new Error(`Path does not exist: ${resolved}`);
+    throw new Error(t("unlock.pathMissing", resolved));
   }
 
   return resolved;
@@ -233,20 +235,20 @@ function findLockingProcesses(targetPath: string) {
 
 function suggestElevation(targetPath: string) {
   if (process.platform === "win32") {
-    warn("Insufficient privileges to inspect or terminate the process.");
+    warn(t("unlock.noPrivileges"));
     bullets([
-      "Re-run the terminal as Administrator.",
-      `Example: unlock "${targetPath}"`,
-      "On Windows, install Sysinternals Handle if process lookup fails.",
+      t("unlock.winAdmin"),
+      t("unlock.example", `unlock "${targetPath}"`),
+      t("unlock.winHandle"),
     ]);
     return;
   }
 
-  warn("Insufficient privileges to inspect or terminate the process.");
+  warn(t("unlock.noPrivileges"));
   bullets([
-    "Re-run with elevated rights (root/admin).",
-    `Example: sudo unlock "${targetPath}"`,
-    "Some processes owned by other users are visible only to root.",
+    t("unlock.elevate"),
+    t("unlock.example", `sudo unlock "${targetPath}"`),
+    t("unlock.rootOnly"),
   ]);
 }
 
@@ -284,17 +286,17 @@ async function resolveInputPath(providedPath?: string) {
     {
       type: "input",
       name: "inputPath",
-      message: "Path to file or directory to unlock:",
+      message: t("unlock.pathPrompt"),
       validate: (value: string) => {
         const candidate = value.trim();
         if (!candidate) {
-          return "Path is required.";
+          return t("unlock.pathRequired");
         }
         try {
           resolveTargetPath(candidate);
           return true;
         } catch (validationError: any) {
-          return validationError?.message || "Invalid path.";
+          return validationError?.message || t("unlock.invalidPath");
         }
       },
     },
@@ -312,7 +314,7 @@ async function confirmKill(processes: FileLockProcess[], options: UnlockOptions)
     {
       type: "confirm",
       name: "proceed",
-      message: `Terminate ${processes.length} process(es) holding this path?`,
+      message: t("unlock.killConfirm", processes.length),
       default: false,
     },
   ]);
@@ -326,10 +328,10 @@ async function killProcesses(processes: FileLockProcess[], targetPath: string, o
   for (const entry of processes) {
     try {
       killByPid(entry.pid, options.force);
-      success(`PID ${entry.pid} (${entry.processName}) terminated.`);
+      success(t("unlock.killed", entry.pid, entry.processName));
     } catch (killError: any) {
       const code = killError?.code;
-      const message = killError?.message || "Failed to terminate process.";
+      const message = killError?.message || t("common.killFailed");
       if (code === "EPERM" || code === "EACCES" || /access is denied|operation not permitted/i.test(message)) {
         hadPermissionError = true;
         error(`PID ${entry.pid}: ${message}`);
@@ -346,9 +348,9 @@ async function killProcesses(processes: FileLockProcess[], targetPath: string, o
 
   const remaining = findLockingProcesses(targetPath).processes;
   if (remaining.length === 0) {
-    success("Path is no longer held by tracked processes.");
+    success(t("unlock.freed"));
   } else {
-    warn(`${remaining.length} process(es) still appear to hold this path.`);
+    warn(t("unlock.stillHeld", remaining.length));
     suggestElevation(targetPath);
   }
 }
@@ -357,62 +359,62 @@ async function runUnlock(providedPath?: string) {
   const options = parseFlags();
   await backgroundCheck(scriptDir);
   notifyIfUpdateAvailable(scriptDir);
-  header("TerminalUtils", "Unlock file or directory");
-  panel("Unlock", [
-    "Find processes that keep a file or folder open and terminate them.",
-    "Pass a path as an argument or enter it in the prompt.",
-    "Use -y to skip confirmation and -f for force kill.",
+  await header("TerminalUtils", t("unlock.subtitle"));
+  panel(`🔓 ${t("unlock.title")}`, [
+    t("unlock.intro1"),
+    t("unlock.intro2"),
+    t("unlock.intro3"),
   ], { borderColor: "yellow" });
 
   const targetPath = await resolveInputPath(providedPath);
-  section("Target", "Resolved path");
-  bullets([targetPath]);
+  section(t("unlock.target"), t("unlock.targetDescription"));
+  bullets([chalk.bold(targetPath)]);
 
-  const { processes, permissionDenied, toolMissing } = findLockingProcesses(targetPath);
+  const { processes, permissionDenied, toolMissing } = await spin(t("unlock.searching"), () => findLockingProcesses(targetPath));
 
   if (toolMissing && process.platform === "win32") {
-    warn("Process lookup tool is not available.");
+    warn(t("unlock.toolMissing"));
     bullets([
-      "Install Sysinternals Handle and add it to PATH.",
-      "Download: https://learn.microsoft.com/sysinternals/downloads/handle",
-      "Then re-run unlock as Administrator.",
+      t("unlock.installHandle"),
+      t("unlock.download", "https://learn.microsoft.com/sysinternals/downloads/handle"),
+      t("unlock.rerunAdmin"),
     ]);
     return;
   }
 
   if (toolMissing && processes.length === 0) {
-    error("Required tools not found. Install lsof (and optionally fuser on Linux).");
+    error(t("unlock.toolsNotFound"));
     return;
   }
 
   if (permissionDenied && processes.length === 0) {
-    warn("Could not inspect all processes for this path.");
+    warn(t("unlock.partialInspect"));
     suggestElevation(targetPath);
     return;
   }
 
   if (processes.length === 0) {
-    info("No processes currently hold this path.");
+    success(t("unlock.notHeld"));
     return;
   }
 
-  section("Locking processes", `${processes.length} found`);
+  section(t("unlock.locking"), t("unlock.found", processes.length));
   for (const entry of processes) {
     console.log(
-      kv(
+      `  ${kv(
         `PID ${entry.pid}`,
-        `${entry.processName}${entry.user ? ` (${entry.user})` : ""}`
-      )
+        `${chalk.bold(entry.processName)}${entry.user ? chalk.dim(` (${entry.user})`) : ""}`
+      )}`
     );
   }
 
   if (permissionDenied) {
-    warn("Some processes may be hidden due to insufficient privileges.");
+    warn(t("unlock.someHidden"));
   }
 
   const proceed = await confirmKill(processes, options);
   if (!proceed) {
-    info("Termination canceled.");
+    info(t("common.killCanceled"));
     return;
   }
 
@@ -421,7 +423,7 @@ async function runUnlock(providedPath?: string) {
       {
         type: "confirm",
         name: "force",
-        message: "Use force kill (SIGKILL / taskkill /F)?",
+        message: t("unlock.forceConfirm"),
         default: false,
       },
     ]);
