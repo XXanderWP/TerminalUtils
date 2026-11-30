@@ -137,6 +137,33 @@ function runVersionFileBump(bumpType: "patch" | "minor" | "major") {
   gitCommitAndTag(next, ["VERSION"]);
 }
 
+// Matches `version = "..."` inside [package] or [workspace.package] without crossing into the next section.
+const cargoVersionRe = /(^\[(?:workspace\.)?package\](?:(?!^\[)[\s\S])*?^version\s*=\s*")([^"]+)(")/m;
+
+function runCargoVersionBump(bumpType: "patch" | "minor" | "major") {
+  ensureGitReady();
+  const content = fs.readFileSync("Cargo.toml", "utf8");
+  const current = content.match(cargoVersionRe)?.[2];
+  if (!current) {
+    throw new Error("Could not find version in Cargo.toml.");
+  }
+  const next = bumpSemver(current, bumpType);
+  info(`Current version: ${current}`);
+  info(`New version: ${next}`);
+
+  fs.writeFileSync("Cargo.toml", content.replace(cargoVersionRe, `$1${next}$3`), "utf8");
+
+  const files = ["Cargo.toml"];
+  if (fs.existsSync("Cargo.lock")) {
+    if (!commandExists("cargo")) {
+      throw new Error("cargo not found in PATH (needed to update Cargo.lock).");
+    }
+    runCommand("cargo", ["update", "--workspace"]);
+    files.push("Cargo.lock");
+  }
+  gitCommitAndTag(next, files);
+}
+
 function runNpmVersionBump(bumpType: "patch" | "minor" | "major") {
   if (!commandExists("npm")) {
     throw new Error("npm not found in PATH.");
@@ -151,22 +178,24 @@ async function runNewVersionMenu() {
   header("TerminalUtils", "Version bump utility");
   panel("Release flow", [
     "Choose the project manifest to update.",
-    "A clean git tree is required for pyproject.toml and VERSION flows.",
+    "A clean git tree is required for pyproject.toml, Cargo.toml and VERSION flows.",
     "Version bumps create commit and tag where applicable.",
   ]);
 
   const hasPackageJson = fs.existsSync("package.json");
   const hasPyproject = fs.existsSync("pyproject.toml");
+  const hasCargo = fs.existsSync("Cargo.toml");
   const hasVersionFile = fs.existsSync("VERSION");
 
-  if (!hasPackageJson && !hasPyproject && !hasVersionFile) {
-    throw new Error("No package.json, pyproject.toml, or VERSION file found.");
+  if (!hasPackageJson && !hasPyproject && !hasCargo && !hasVersionFile) {
+    throw new Error("No package.json, pyproject.toml, Cargo.toml, or VERSION file found.");
   }
 
   section("Detected manifests", "Only available release targets are shown");
   bullets([
     `package.json: ${hasPackageJson ? "available" : "missing"}`,
     `pyproject.toml: ${hasPyproject ? "available" : "missing"}`,
+    `Cargo.toml: ${hasCargo ? "available" : "missing"}`,
     `VERSION: ${hasVersionFile ? "available" : "missing"}`,
   ]);
 
@@ -176,6 +205,9 @@ async function runNewVersionMenu() {
   }
   if (hasPyproject) {
     projectChoices.push({ name: "Python (pyproject.toml)", value: "python" });
+  }
+  if (hasCargo) {
+    projectChoices.push({ name: "Rust (Cargo.toml)", value: "cargo" });
   }
   if (hasVersionFile) {
     projectChoices.push({ name: "Plain VERSION file", value: "version_file" });
@@ -234,6 +266,12 @@ async function runNewVersionMenu() {
   if (projectType === "python") {
     step("Update pyproject.toml", bumpAnswer.bumpType);
     runPythonProjectBump(bumpAnswer.bumpType);
+    return;
+  }
+
+  if (projectType === "cargo") {
+    step("Update Cargo.toml", bumpAnswer.bumpType);
+    runCargoVersionBump(bumpAnswer.bumpType);
     return;
   }
 
