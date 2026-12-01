@@ -336,14 +336,28 @@ async function runUploadMenu() {
     t("upload.reusePr"),
   ]);
 
+  const { mergeAfter } = await inquirer.prompt([
+    {
+      type: "list",
+      name: "mergeAfter",
+      message: t("upload.selectAction"),
+      choices: [
+        { name: menuItem("📝", t("upload.actionCreate")), value: false },
+        { name: menuItem("🔀", t("upload.actionCreateMerge")), value: true },
+      ],
+    },
+  ]);
+
   let pr: any;
   try {
     step(t("upload.stepCreate"), `${selectedRepo.repo}  ${pair.head} → ${pair.base}`);
     pr = await spin(t("upload.creating"), () => ensurePullRequest(selectedRepo.repo, pair, token));
     success(t("upload.prReady", pr.number));
 
-    step(t("upload.stepMerge"), `#${pr.number}`);
-    await spin(t("upload.merging", pr.number), () => mergePullRequest(selectedRepo.repo, pr.number, token));
+    if (mergeAfter) {
+      step(t("upload.stepMerge"), `#${pr.number}`);
+      await spin(t("upload.merging", pr.number), () => mergePullRequest(selectedRepo.repo, pr.number, token));
+    }
   } catch (runError) {
     if (isOAuthAppRestrictionError(runError)) {
       showOAuthRestrictionGuidance(selectedRepo.repo, auth.user?.login);
@@ -352,7 +366,9 @@ async function runUploadMenu() {
     throw runError;
   }
 
-  success(t("upload.merged"));
+  if (mergeAfter) {
+    success(t("upload.merged"));
+  }
   panel(t("upload.links"), [
     kv(t("upload.linkRepo"), `https://github.com/${selectedRepo.repo}`),
     kv("Pull Request", `https://github.com/${selectedRepo.repo}/pull/${pr.number}`),
