@@ -15,6 +15,7 @@ if [[ -t 1 ]]; then
 	C_GREEN="\033[32m"
 	C_YELLOW="\033[33m"
 	C_RED="\033[31m"
+	C_CLR="\r\033[K"
 else
 	C_RESET=""
 	C_BOLD=""
@@ -23,6 +24,7 @@ else
 	C_GREEN=""
 	C_YELLOW=""
 	C_RED=""
+	C_CLR=""
 fi
 
 TOTAL_STEPS=6
@@ -31,29 +33,37 @@ CURRENT_STEP=0
 print_banner() {
 	printf "\n${C_CYAN}${C_BOLD}"
 	printf "╔══════════════════════════════════════════════════════╗\n"
-	printf "║                TerminalUtils Installer              ║\n"
+	printf "║                TerminalUtils Installer               ║\n"
 	printf "╚══════════════════════════════════════════════════════╝\n"
 	printf "${C_RESET}${C_DIM}Latest release setup for Linux/macOS${C_RESET}\n\n"
 }
 
-draw_progress() {
-	local width=34
-	local percent=$(( CURRENT_STEP * 100 / TOTAL_STEPS ))
-	local filled=$(( percent * width / 100 ))
-	local empty=$(( width - filled ))
-	local fill_bar empty_bar
-
-	fill_bar=$(printf "%${filled}s" "" | tr ' ' '#')
-	empty_bar=$(printf "%${empty}s" "" | tr ' ' '-')
-	printf "${C_CYAN}[${fill_bar}${empty_bar}] %3d%%${C_RESET}\n" "$percent"
+# Prints "[#####-----] 3/6" for the current step; drawn on the same line as the step message.
+progress_bar() {
+	local width=20
+	local filled=$(( CURRENT_STEP * width / TOTAL_STEPS ))
+	local bar="" i
+	for (( i = 0; i < width; i++ )); do
+		if (( i < filled )); then bar+="#"; else bar+="-"; fi
+	done
+	printf "${C_CYAN}[%s]${C_RESET} %d/%d" "$bar" "$CURRENT_STEP" "$TOTAL_STEPS"
 }
 
 step_done() {
 	local message="$1"
 	CURRENT_STEP=$((CURRENT_STEP + 1))
-	printf "${C_GREEN}✓${C_RESET} %s\n" "$message"
-	draw_progress
-	printf "\n"
+	printf "${C_CLR}%s ${C_GREEN}✓${C_RESET} %s\n" "$(progress_bar)" "$message"
+}
+
+# Reads a line from the terminal even when the script is piped into bash; falls back to the default.
+ask() {
+	local prompt="$1" default="$2" answer=""
+	if [[ -t 0 ]]; then
+		read -r -p "$prompt" answer || true
+	elif ! { read -r -p "$prompt" answer < /dev/tty; } 2>/dev/null; then
+		printf "%s${C_DIM}(no interactive input, using: %s)${C_RESET}\n" "$prompt" "$default" >&2
+	fi
+	printf "%s" "${answer:-$default}"
 }
 
 fail() {
@@ -69,24 +79,26 @@ spinner_run() {
 
 	"$@" >"$log_file" 2>&1 &
 	local cmd_pid=$!
-	local spin='|/-\\'
+	local spin='|/-\'
 	local i=0
 
-	printf "${C_YELLOW}→${C_RESET} %s " "$message"
+	local bar
+	bar=$(progress_bar)
 	while kill -0 "$cmd_pid" 2>/dev/null; do
 		i=$(( (i + 1) % 4 ))
-		printf "\r${C_YELLOW}→${C_RESET} %s ${C_DIM}%c${C_RESET}" "$message" "${spin:$i:1}"
+		printf "${C_CLR}%s ${C_YELLOW}%s${C_RESET} %s…" "$bar" "${spin:$i:1}" "$message"
 		sleep 0.1
 	done
 
 	wait "$cmd_pid" || {
-		printf "\r${C_RED}✗${C_RESET} %s\n" "$message"
+		printf "${C_CLR}%s ${C_RED}✗${C_RESET} %s\n" "$bar" "$message"
 		sed -n '1,20p' "$log_file" >&2
 		rm -f "$log_file"
 		return 1
 	}
 
-	printf "\r${C_GREEN}✓${C_RESET} %s\n" "$message"
+	# Leave the line for step_done (or the next spinner) to overwrite.
+	[[ -n "$C_CLR" ]] || printf "\n"
 	rm -f "$log_file"
 }
 
@@ -265,36 +277,33 @@ main() {
 	local user_dir=""
 	local existing_dir=""
 	if existing_dir=$(find_existing_install_dir); then
-		printf "${C_YELLOW}Detected existing TerminalUtils installation in PATH:${C_RESET} %s\n" "$existing_dir"
-		local update_answer="Y"
-		if [[ -t 0 ]]; then
-			read -r -p "Update existing installation in this directory? [Y/n]: " update_answer
-		elif { read -r -p "Update existing installation in this directory? [Y/n]: " update_answer < /dev/tty; } 2>/dev/null; then
-			:
-		else
-			printf "${C_DIM}No interactive input available, updating existing installation.${C_RESET}\n"
-		fi
+		local current_version="unknown"
+		[[ -f "$existing_dir/VERSION" ]] && current_version="v$(tr -d '[:space:]' < "$existing_dir/VERSION")"
+		printf "${C_YELLOW}${C_BOLD}TerminalUtils is already installed.${C_RESET}\n"
+		printf "  Installed: ${C_BOLD}%s${C_RESET} in %s\n" "$current_version" "$existing_dir"
+		printf "  Available: ${C_BOLD}%s${C_RESET}\n\n" "${tag_name:-unknown}"
+		printf "What do you want to do?\n"
+		printf "  ${C_BOLD}1${C_RESET}) Update the existing installation ${C_DIM}(default)${C_RESET}\n"
+		printf "  ${C_BOLD}2${C_RESET}) Install into another directory\n"
+		printf "  ${C_BOLD}3${C_RESET}) Cancel\n"
 
-		if [[ -z "$update_answer" || "$update_answer" =~ ^[Yy]$ ]]; then
-			user_dir="$existing_dir"
-		else
-			user_dir=""
-		fi
+		local choice
+		while true; do
+			choice=$(ask "Choose [1-3]: " "1")
+			case "$choice" in
+				1) user_dir="$existing_dir"; break ;;
+				2) break ;;
+				3) printf "Canceled, nothing was changed.\n"; exit 0 ;;
+				*) printf "${C_RED}Please enter 1, 2 or 3.${C_RESET}\n" ;;
+			esac
+		done
+		printf "\n"
 	fi
 
 	if [[ -z "${user_dir:-}" ]]; then
-		printf "Installation directory\n"
-		printf "Press Enter to use default: ${C_BOLD}%s${C_RESET}\n" "$DEFAULT_INSTALL_DIR"
-
-		user_dir=""
-		if [[ -t 0 ]]; then
-			read -r -p "Path: " user_dir
-		elif { read -r -p "Path: " user_dir < /dev/tty; } 2>/dev/null; then
-			:
-		else
-			printf "${C_DIM}No interactive input available, using default path.${C_RESET}\n"
-		fi
-		user_dir=${user_dir:-$DEFAULT_INSTALL_DIR}
+		printf "Installation directory ${C_DIM}(press Enter for %s)${C_RESET}\n" "$DEFAULT_INSTALL_DIR"
+		user_dir=$(ask "Path: " "$DEFAULT_INSTALL_DIR")
+		printf "\n"
 	fi
 
 	local install_dir
@@ -327,11 +336,10 @@ main() {
 	chmod +x "$install_dir"/*.sh "$install_dir"/util "$install_dir"/upload "$install_dir"/new-version "$install_dir"/ssh-servers "$install_dir"/ssh-port-forward "$install_dir"/disk-usage "$install_dir"/ports "$install_dir"/unlock "$install_dir"/migrate 2>/dev/null || true
 	step_done "Files installed and install* scripts removed"
 
-	printf "${C_YELLOW}→${C_RESET} Configuring PATH for common shells\n"
 	configure_path "$install_dir" || fail "Could not configure PATH."
 	step_done "PATH configuration complete"
 
-	printf "${C_GREEN}${C_BOLD}TerminalUtils installed successfully.${C_RESET}\n"
+	printf "\n${C_GREEN}${C_BOLD}TerminalUtils installed successfully.${C_RESET}\n"
 	printf "Use command: ${C_BOLD}util${C_RESET}\n"
 	printf "${C_DIM}If command is not found immediately, restart your terminal window.${C_RESET}\n\n"
 }
