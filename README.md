@@ -17,6 +17,7 @@ Repository: https://github.com/XXanderWP/TerminalUtils
 
 This project contains small helpers and a simple interactive menu to perform frequent tasks:
 - connect to SSH servers,
+- manage Linux SSHFS remote mounts,
 - transfer folders directly between two SSH servers,
 - create and merge GitHub pull requests (via GitHub REST API),
 - inspect disk usage recursively and remove files or folders from the terminal,
@@ -91,6 +92,8 @@ Run the disk usage analyzer with `disk-usage` (or `disk-usage.ps1` on Windows), 
 Server migration is available from the main menu or with `migrate`. Configure the source and destination, add source paths, test the SSH-agent-forwarded connection, then start the transfer. Destination authentication must be possible using a key loaded in the local `ssh-agent` and present in the destination user's `authorized_keys`. Optional Docker Compose handling stops source containers before transfer and starts them on the destination after a successful copy.
 
 SSH port forwarding is available from the main menu or with `ssh-port-forward`. Start a temporary tunnel for one-off use, or save a named profile to reuse it from the forward catalog. For example, map local port `8088` to `127.0.0.1:8088` as seen from the SSH server; stop an active tunnel with `Ctrl+C`.
+
+On Linux, **Remote storage** manages SSHFS user services in `~/.config/systemd/user/sshfs-*.service`: view mount and autostart status, add, edit, start/stop, enable/disable, and remove connections. It requires `systemd --user`, `sshfs`, and `fusermount3` (or `fusermount`). New mounts are verified before optional login autostart is enabled. Start failures include recent service logs and common causes such as network, authentication, and host-key errors. For non-empty local mount directories, choose to keep contents hidden until unmount or permanently delete them before mounting; deletion is confirmed separately and never affects the remote server. Removing a connection keeps its mount directory, SSH keys, and `known_hosts` entries. Host-key updates display the current and scanned fingerprints, require explicit confirmation, and replace only that host's keys after the new fingerprint is independently verified.
 
 ## Automatic installer (one-liners)
 
@@ -179,8 +182,8 @@ If you plan to extend the project:
 - SSH helper improvements:
   - server names and addresses are stored in `servers.txt`; optional passwords are stored in the operating system credential store. Adding hosts asks for host, user (required) and optional password.
   - Password-aware connection: uses `sshpass` on Unix or `plink` on Windows if password is provided; otherwise uses normal `ssh` (keys encouraged).
-  - Detects host key mismatch and offers to remove the `known_hosts` entry (uses `ssh-keygen -R` or manual removal) and retry the connection.
-  - A menu action to clear entire `~/.ssh/known_hosts` with an explicit confirmation.
+  - Detects host key mismatches, displays saved and scanned fingerprints, and updates only that host's `known_hosts` entries after explicit confirmation.
+  - Preserves unrelated `known_hosts` entries and never clears the file or accepts a changed key automatically.
 
 
 ## License

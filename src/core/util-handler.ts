@@ -1,5 +1,6 @@
 import inquirer from "inquirer";
 import { runSshServersMenu } from "./ssh-servers-handler";
+import { runRemoteStorageMenu } from "./remote-storage-handler";
 import { runSshPortForwardMenu } from "./ssh-port-forward-handler";
 import { runUploadMenu } from "./upload-handler";
 import { runNewVersionMenu } from "./new-version";
@@ -45,6 +46,9 @@ async function runMainMenu() {
         choices: [
           menuSeparator(t("main.groupServers")),
           { name: menuItem("🖥 ", t("main.ssh"), t("main.sshHint")), value: "ssh" },
+          ...(process.platform === "linux"
+            ? [{ name: menuItem("💽", t("main.remoteStorage"), t("main.remoteStorageHint")), value: "remote-storage" }]
+            : []),
           { name: menuItem("🔀", t("main.portForward"), t("main.portForwardHint")), value: "ssh-port-forward" },
           { name: menuItem("🚚", t("main.migrate"), t("main.migrateHint")), value: "migrate" },
           menuSeparator(t("main.groupSystem")),
@@ -73,6 +77,11 @@ async function runMainMenu() {
 
     if (action === "ssh") {
       await runSshServersMenu();
+      continue;
+    }
+
+    if (action === "remote-storage") {
+      await runRemoteStorageMenu();
       continue;
     }
 

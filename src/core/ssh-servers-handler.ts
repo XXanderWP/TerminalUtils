@@ -1,5 +1,4 @@
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import inquirer from "inquirer";
@@ -9,6 +8,7 @@ import { header, info, warn, error, success, panel, kv, section, bullets, step, 
 import { t } from "./utils/i18n";
 import { DetectApp } from "./utils/path";
 import { getSecret, setSecret } from "./utils/secrets";
+import { refreshKnownHost } from "./utils/known-hosts";
 
 const scriptDir = __dirname;
 const serversFile = path.join(scriptDir, "servers.txt");
@@ -86,25 +86,6 @@ function probeSsh(addr: string) {
   };
 }
 
-function removeKnownHost(host: string) {
-  const byKeygen = spawnSync("ssh-keygen", ["-R", host], { stdio: "ignore" });
-  if (byKeygen.status === 0) {
-    success(t("ssh.removedKnownHostKeygen", host));
-    return;
-  }
-
-  const knownHosts = path.join(os.homedir(), ".ssh", "known_hosts");
-  if (!fs.existsSync(knownHosts)) {
-    warn(t("ssh.noKnownHosts", knownHosts));
-    return;
-  }
-
-  const lines = fs.readFileSync(knownHosts, "utf8").split(/\r?\n/);
-  const filtered = lines.filter((line) => !line.includes(host));
-  fs.writeFileSync(knownHosts, `${filtered.join("\n")}\n`, "utf8");
-  success(t("ssh.removedKnownHostLines", host, knownHosts));
-}
-
 function runSsh(server: SSHServer) {
   const platform = process.platform;
 
@@ -123,27 +104,6 @@ function runSsh(server: SSHServer) {
   }
 
   spawnSync("ssh", [server.addr], { stdio: "inherit" });
-}
-
-async function clearKnownHosts() {
-  const knownHosts = path.join(os.homedir(), ".ssh", "known_hosts");
-  const { proceed } = await inquirer.prompt([
-    {
-      type: "confirm",
-      name: "proceed",
-      message: t("ssh.clearKnownHostsConfirm"),
-      default: false,
-    },
-  ]);
-
-  if (!proceed) {
-    info(t("common.canceled"));
-    return;
-  }
-
-  fs.mkdirSync(path.dirname(knownHosts), { recursive: true });
-  fs.writeFileSync(knownHosts, "", "utf8");
-  success(t("ssh.clearedKnownHosts", knownHosts));
 }
 
 async function addServer() {
@@ -211,7 +171,6 @@ async function runSshServersMenu() {
     choices.push(
       menuSeparator(),
       { name: menuItem("➕", t("ssh.add"), t("ssh.addHint")), value: "add" },
-      { name: menuItem("🧹", t("ssh.clear"), t("ssh.clearHint")), value: "clear" },
       { name: menuItem("↩ ", t("common.back")), value: "back" }
     );
 
@@ -231,11 +190,6 @@ async function runSshServersMenu() {
 
     if (selected === "add") {
       await addServer();
-      continue;
-    }
-
-    if (selected === "clear") {
-      await clearKnownHosts();
       continue;
     }
 
@@ -269,18 +223,12 @@ async function runSshServersMenu() {
         t("ssh.hostVerificationLine1"),
         t("ssh.hostVerificationLine2"),
       ], { borderColor: "yellow" });
-      const { fixHost } = await inquirer.prompt([
-        {
-          type: "confirm",
-          name: "fixHost",
-          message: t("ssh.fixHostConfirm", host),
-          default: false,
-        },
-      ]);
-
-      if (fixHost) {
-        removeKnownHost(host);
-        runSsh(server);
+      try {
+        if (await refreshKnownHost(host)) {
+          runSsh(server);
+        }
+      } catch (hostError) {
+        error(hostError instanceof Error ? hostError.message : String(hostError));
       }
       continue;
     }
